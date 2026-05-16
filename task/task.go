@@ -1,7 +1,8 @@
 package task
 
 const (
-	StatusPending = "pending"
+	StatusReady   = "ready"
+	StatusQueued  = "queued"
 	StatusRunning = "running"
 	StatusSuccess = "success"
 	StatusFailed  = "failed"
@@ -14,4 +15,13 @@ type Task struct {
 	Command  string `json:"command"`
 	Output   string `json:"output"`
 	ErrorMsg string `json:"error_msg"`
+}
+
+func IsValidStatus(status string) bool {
+	switch status {
+	case StatusReady, StatusQueued, StatusRunning, StatusSuccess, StatusFailed:
+		return true
+	default:
+		return false
+	}
 }

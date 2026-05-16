@@ -29,20 +29,20 @@ func (s *Service) AddTask(title, command string) (task.Task, error) {
 		return task.Task{}, fmt.Errorf("add task: %w", err)
 	}
 
-	next := task.Task{
+	newTask := task.Task{
 		ID:      nextID(tasks),
 		Title:   title,
 		Command: command,
-		Status:  task.StatusPending,
+		Status:  task.StatusReady,
 	}
 
-	tasks = append(tasks, next)
+	tasks = append(tasks, newTask)
 
 	if err := s.store.Save(tasks); err != nil {
-		return task.Task{}, fmt.Errorf("add task %d: %w", next.ID, err)
+		return task.Task{}, fmt.Errorf("add task %d: %w", newTask.ID, err)
 	}
 
-	return next, nil
+	return newTask, nil
 }
 
 func (s *Service) ListTasks() ([]task.Task, error) {
@@ -54,7 +54,7 @@ func (s *Service) ListTasks() ([]task.Task, error) {
 	return tasks, nil
 }
 
-func (s *Service) GetID(id int) (task.Task, error) {
+func (s *Service) GetTask(id int) (task.Task, error) {
 	tasks, err := s.store.Load()
 	if err != nil {
 		return task.Task{}, fmt.Errorf("get task %d: %w", id, err)
@@ -85,7 +85,17 @@ func (s *Service) UpdateTask(id int, title, statusText, command string) (task.Ta
 		}
 
 		if statusText != "" {
-			t.Status = statusText
+			if statusText != task.StatusReady {
+				return task.Task{}, fmt.Errorf("update task %d: status %q cannot be set manually", id, statusText)
+			}
+
+			if t.Status == task.StatusQueued || t.Status == task.StatusRunning {
+				return task.Task{}, fmt.Errorf("update task %d: cannot reset active task in status %s", id, t.Status)
+			}
+
+			t.Status = task.StatusReady
+			t.Output = ""
+			t.ErrorMsg = ""
 		}
 
 		if command != "" {
@@ -128,28 +138,90 @@ func (s *Service) DeleteTask(id int) error {
 }
 
 func (s *Service) RunTask(id int) (task.Task, error) {
-	tasks, err := s.store.Load()
+	taskToDispatch, err := s.markTaskQueued(id)
 	if err != nil {
-		return task.Task{}, fmt.Errorf("run task %d: %w", id, err)
+		return task.Task{}, err
 	}
 
-	for _, t := range tasks {
-		if t.ID != id {
-			continue
+	return s.DispatchTask(taskToDispatch)
+}
+
+func (s *Service) markTaskQueued(id int) (task.Task, error) {
+	var taskToDispatch task.Task
+
+	if err := s.store.Update(func(tasks []task.Task) ([]task.Task, error) {
+		for i := range tasks {
+			if tasks[i].ID != id {
+				continue
+			}
+
+			if tasks[i].Command == "" {
+				return nil, fmt.Errorf("run task %d: command is empty", id)
+			}
+
+			switch tasks[i].Status {
+			case task.StatusReady:
+			case task.StatusQueued:
+				return nil, fmt.Errorf("run task %d: already queued", id)
+			case task.StatusRunning:
+				return nil, fmt.Errorf("run task %d: already running", id)
+			case task.StatusSuccess:
+				return nil, fmt.Errorf("run task %d: already finished", id)
+			case task.StatusFailed:
+				return nil, fmt.Errorf("run task %d: failed task cannot rerun yet", id)
+			default:
+				return nil, fmt.Errorf("run task %d: unknown status %s", id, tasks[i].Status)
+			}
+
+			tasks[i].Status = task.StatusQueued
+			tasks[i].Output = ""
+			tasks[i].ErrorMsg = ""
+			taskToDispatch = tasks[i]
+			return tasks, nil
 		}
 
-		if t.Command == "" {
-			return task.Task{}, fmt.Errorf("run task %d: command is empty", id)
-		}
-
-		if err := s.executor.Submit(t); err != nil {
-			return task.Task{}, fmt.Errorf("run task %d: %w", id, err)
-		}
-
-		return t, nil
+		return nil, fmt.Errorf("run task %d: not found", id)
+	}); err != nil {
+		return task.Task{}, err
 	}
 
-	return task.Task{}, fmt.Errorf("run task %d: not found", id)
+	return taskToDispatch, nil
+}
+
+func (s *Service) DispatchTask(taskToDispatch task.Task) (task.Task, error) {
+	if taskToDispatch.ID == 0 {
+		return task.Task{}, fmt.Errorf("dispatch task: empty task")
+	}
+
+	if taskToDispatch.Status != task.StatusQueued {
+		return task.Task{}, fmt.Errorf("dispatch task %d: status %s cannot dispatch", taskToDispatch.ID, taskToDispatch.Status)
+	}
+
+	if err := s.executor.Submit(taskToDispatch); err != nil {
+		rollbackErr := s.store.Update(func(tasks []task.Task) ([]task.Task, error) {
+			for i := range tasks {
+				if tasks[i].ID != taskToDispatch.ID {
+					continue
+				}
+
+				if tasks[i].Status == task.StatusQueued {
+					tasks[i].Status = task.StatusReady
+					tasks[i].ErrorMsg = err.Error()
+				}
+
+				return tasks, nil
+			}
+
+			return tasks, nil
+		})
+		if rollbackErr != nil {
+			return task.Task{}, fmt.Errorf("dispatch task %d: submit failed: %v, rollback failed: %v", taskToDispatch.ID, err, rollbackErr)
+		}
+
+		return task.Task{}, fmt.Errorf("dispatch task %d: %w", taskToDispatch.ID, err)
+	}
+
+	return taskToDispatch, nil
 }
 
 func (s *Service) HandleEvent(event Event) error {
@@ -166,10 +238,16 @@ func (s *Service) HandleEvent(event Event) error {
 func (s *Service) HandleStart(event Event) error {
 	return s.store.Update(func(tasks []task.Task) ([]task.Task, error) {
 		for i := range tasks {
-			if tasks[i].ID == event.TaskID {
-				tasks[i].Status = task.StatusRunning
-				break
+			if tasks[i].ID != event.TaskID {
+				continue
 			}
+
+			if tasks[i].Status != task.StatusQueued {
+				return tasks, nil
+			}
+
+			tasks[i].Status = task.StatusRunning
+			return tasks, nil
 		}
 
 		return tasks, nil
@@ -183,6 +261,10 @@ func (s *Service) HandleResult(event Event) error {
 				continue
 			}
 
+			if tasks[i].Status != task.StatusRunning {
+				return tasks, nil
+			}
+
 			tasks[i].Output = event.Output
 			tasks[i].ErrorMsg = event.ErrorMsg
 			if event.ErrorMsg != "" {
@@ -190,7 +272,8 @@ func (s *Service) HandleResult(event Event) error {
 			} else {
 				tasks[i].Status = task.StatusSuccess
 			}
-			break
+
+			return tasks, nil
 		}
 
 		return tasks, nil

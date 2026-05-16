@@ -1,11 +1,11 @@
 package main
 
 import (
+	"context"
 	"fmt"
 	"os"
 	"strconv"
 	"strings"
-	"time"
 
 	"todo/runner"
 	"todo/service"
@@ -14,11 +14,13 @@ import (
 )
 
 func main() {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
 	fileStore := store.NewFileStore("data/tasks.json")
 	commandRunner := runner.NewShellRunner()
 	executor := service.NewExecutor(1, 10, commandRunner)
-	executor.Start()
-	defer executor.Stop()
+	executor.Start(ctx)
 
 	taskService := service.NewTaskService(fileStore, executor)
 
@@ -65,8 +67,6 @@ func main() {
 		usage()
 		os.Exit(1)
 	}
-
-	time.Sleep(500 * time.Millisecond)
 }
 
 func addTask(taskService *service.Service, args []string) error {
@@ -114,7 +114,7 @@ func getTask(taskService *service.Service, args []string) error {
 		return err
 	}
 
-	t, err := taskService.GetID(id)
+	t, err := taskService.GetTask(id)
 	if err != nil {
 		return err
 	}
@@ -177,7 +177,7 @@ func runTask(taskService *service.Service, args []string) error {
 		return err
 	}
 
-	fmt.Printf("submitted task %d\n", t.ID)
+	fmt.Printf("queued task %d\n", t.ID)
 	printTask(t)
 	return nil
 }

@@ -2,6 +2,7 @@ package runner
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"os/exec"
 	"strings"
@@ -14,13 +15,17 @@ func NewShellRunner() *ShellRunner {
 	return &ShellRunner{}
 }
 
-func (r *ShellRunner) RunCommand(command string) (string, error) {
+func (r *ShellRunner) RunCommand(ctx context.Context, command string) (string, error) {
 	command = strings.TrimSpace(command)
 	if command == "" {
 		return "", errors.New("empty command")
 	}
 
-	cmd := exec.Command("bash", "-lc", command)
+	if ctx == nil {
+		ctx = context.Background()
+	}
+
+	cmd := exec.CommandContext(ctx, "bash", "-lc", command)
 
 	var stdout bytes.Buffer
 	var stderr bytes.Buffer

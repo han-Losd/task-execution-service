@@ -100,6 +100,8 @@ func (s *Store) ensure() error {
 
 	if _, err := os.Stat(s.path); err == nil {
 		return nil
+	} else if !os.IsNotExist(err) {
+		return err
 	}
 
 	if err := os.WriteFile(s.path, []byte("[]"), 0644); err != nil {

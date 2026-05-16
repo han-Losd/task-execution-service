@@ -1,5 +1,7 @@
 package runner
 
+import "context"
+
 type Runner interface {
-	RunCommand(command string) (string, error)
+	RunCommand(ctx context.Context, command string) (string, error)
 }
