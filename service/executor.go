@@ -8,11 +8,13 @@ import (
 	"todo/task"
 )
 
-type ExecuteStart struct {
-	TaskID int
-}
+const (
+	EventStart  = "start"
+	EventResult = "result"
+)
 
-type ExecuteResult struct {
+type Event struct {
+	Type     string
 	TaskID   int
 	Output   string
 	ErrorMsg string
@@ -21,17 +23,21 @@ type ExecuteResult struct {
 type Executor struct {
 	workerCount int
 	taskCh      chan task.Task
-	startCh     chan ExecuteStart
-	resultCh    chan ExecuteResult
+	eventCh     chan Event
+	runner      runner.Runner
 	wg          sync.WaitGroup
 }
 
-func NewExecutor(workerCount, queueSize int) *Executor {
+func NewExecutor(workerCount, queueSize int, cmdRunner runner.Runner) *Executor {
+	if cmdRunner == nil {
+		cmdRunner = runner.NewShellRunner()
+	}
+
 	return &Executor{
 		workerCount: workerCount,
 		taskCh:      make(chan task.Task, queueSize),
-		startCh:     make(chan ExecuteStart, queueSize),
-		resultCh:    make(chan ExecuteResult, queueSize),
+		eventCh:     make(chan Event, queueSize),
+		runner:      cmdRunner,
 	}
 }
 
@@ -45,8 +51,7 @@ func (e *Executor) Start() {
 func (e *Executor) Stop() {
 	close(e.taskCh)
 	e.wg.Wait()
-	close(e.startCh)
-	close(e.resultCh)
+	close(e.eventCh)
 }
 
 func (e *Executor) Submit(t task.Task) error {
@@ -58,23 +63,23 @@ func (e *Executor) Submit(t task.Task) error {
 	}
 }
 
-func (e *Executor) Starts() <-chan ExecuteStart {
-	return e.startCh
-}
-
-func (e *Executor) Results() <-chan ExecuteResult {
-	return e.resultCh
+func (e *Executor) Events() <-chan Event {
+	return e.eventCh
 }
 
 func (e *Executor) worker() {
 	defer e.wg.Done()
 
 	for t := range e.taskCh {
-		e.startCh <- ExecuteStart{TaskID: t.ID}
+		e.eventCh <- Event{
+			Type:   EventStart,
+			TaskID: t.ID,
+		}
 
-		out, err := runner.Run(t.Command)
+		out, err := e.runner.RunCommand(t.Command)
 		if err != nil {
-			e.resultCh <- ExecuteResult{
+			e.eventCh <- Event{
+				Type:     EventResult,
 				TaskID:   t.ID,
 				Output:   out,
 				ErrorMsg: err.Error(),
@@ -82,7 +87,8 @@ func (e *Executor) worker() {
 			continue
 		}
 
-		e.resultCh <- ExecuteResult{
+		e.eventCh <- Event{
+			Type:   EventResult,
 			TaskID: t.ID,
 			Output: out,
 		}

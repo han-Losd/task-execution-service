@@ -7,6 +7,7 @@ import (
 	"strings"
 	"time"
 
+	"todo/runner"
 	"todo/service"
 	"todo/store"
 	"todo/task"
@@ -14,24 +15,17 @@ import (
 
 func main() {
 	fileStore := store.NewFileStore("data/tasks.json")
-	executor := service.NewExecutor(1, 10)
+	commandRunner := runner.NewShellRunner()
+	executor := service.NewExecutor(1, 10, commandRunner)
 	executor.Start()
 	defer executor.Stop()
 
 	taskService := service.NewTaskService(fileStore, executor)
 
 	go func() {
-		for start := range executor.Starts() {
-			if err := taskService.HandleStart(start); err != nil {
-				fmt.Fprintf(os.Stderr, "handle start error: %v\n", err)
-			}
-		}
-	}()
-
-	go func() {
-		for result := range executor.Results() {
-			if err := taskService.HandleResult(result); err != nil {
-				fmt.Fprintf(os.Stderr, "handle result error: %v\n", err)
+		for event := range executor.Events() {
+			if err := taskService.HandleEvent(event); err != nil {
+				fmt.Fprintf(os.Stderr, "handle event error: %v\n", err)
 			}
 		}
 	}()

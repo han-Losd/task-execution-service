@@ -1,11 +1,5 @@
 package runner
 
-import (
-	"os/exec"
-	"strings"
-)
-
-func Run(command string) (string, error) {
-	out, err := exec.Command("bash", "-lc", command).CombinedOutput()
-	return strings.TrimSpace(string(out)), err
+type Runner interface {
+	RunCommand(command string) (string, error)
 }

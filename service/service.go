@@ -2,7 +2,6 @@ package service
 
 import (
 	"fmt"
-	"strings"
 
 	"todo/store"
 	"todo/task"
@@ -21,7 +20,6 @@ func NewTaskService(st *store.Store, executor *Executor) *Service {
 }
 
 func (s *Service) AddTask(title, command string) (task.Task, error) {
-	title = strings.TrimSpace(title)
 	if title == "" {
 		return task.Task{}, fmt.Errorf("add task: title is required")
 	}
@@ -34,7 +32,7 @@ func (s *Service) AddTask(title, command string) (task.Task, error) {
 	next := task.Task{
 		ID:      nextID(tasks),
 		Title:   title,
-		Command: strings.TrimSpace(command),
+		Command: command,
 		Status:  task.StatusPending,
 	}
 
@@ -76,10 +74,6 @@ func (s *Service) UpdateTask(id int, title, statusText, command string) (task.Ta
 	if err != nil {
 		return task.Task{}, fmt.Errorf("update task %d: %w", id, err)
 	}
-
-	title = strings.TrimSpace(title)
-	statusText = strings.TrimSpace(statusText)
-	command = strings.TrimSpace(command)
 
 	for i, t := range tasks {
 		if t.ID != id {
@@ -144,7 +138,7 @@ func (s *Service) RunTask(id int) (task.Task, error) {
 			continue
 		}
 
-		if strings.TrimSpace(t.Command) == "" {
+		if t.Command == "" {
 			return task.Task{}, fmt.Errorf("run task %d: command is empty", id)
 		}
 
@@ -158,42 +152,49 @@ func (s *Service) RunTask(id int) (task.Task, error) {
 	return task.Task{}, fmt.Errorf("run task %d: not found", id)
 }
 
-func (s *Service) HandleStart(start ExecuteStart) error {
-	tasks, err := s.store.Load()
-	if err != nil {
-		return err
+func (s *Service) HandleEvent(event Event) error {
+	switch event.Type {
+	case EventStart:
+		return s.HandleStart(event)
+	case EventResult:
+		return s.HandleResult(event)
+	default:
+		return fmt.Errorf("unknown event type %q", event.Type)
 	}
-
-	for i := range tasks {
-		if tasks[i].ID == start.TaskID {
-			tasks[i].Status = task.StatusRunning
-			return s.store.Save(tasks)
-		}
-	}
-
-	return nil
 }
 
-func (s *Service) HandleResult(result ExecuteResult) error {
-	tasks, err := s.store.Load()
-	if err != nil {
-		return err
-	}
+func (s *Service) HandleStart(event Event) error {
+	return s.store.Update(func(tasks []task.Task) ([]task.Task, error) {
+		for i := range tasks {
+			if tasks[i].ID == event.TaskID {
+				tasks[i].Status = task.StatusRunning
+				break
+			}
+		}
 
-	for i := range tasks {
-		if tasks[i].ID == result.TaskID {
-			tasks[i].Output = result.Output
-			tasks[i].ErrorMsg = result.ErrorMsg
-			if result.ErrorMsg != "" {
+		return tasks, nil
+	})
+}
+
+func (s *Service) HandleResult(event Event) error {
+	return s.store.Update(func(tasks []task.Task) ([]task.Task, error) {
+		for i := range tasks {
+			if tasks[i].ID != event.TaskID {
+				continue
+			}
+
+			tasks[i].Output = event.Output
+			tasks[i].ErrorMsg = event.ErrorMsg
+			if event.ErrorMsg != "" {
 				tasks[i].Status = task.StatusFailed
 			} else {
 				tasks[i].Status = task.StatusSuccess
 			}
-			return s.store.Save(tasks)
+			break
 		}
-	}
 
-	return nil
+		return tasks, nil
+	})
 }
 
 func nextID(tasks []task.Task) int {

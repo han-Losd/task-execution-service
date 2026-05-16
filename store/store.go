@@ -59,6 +59,39 @@ func (s *Store) Save(tasks []task.Task) error {
 	return os.WriteFile(s.path, data, 0644)
 }
 
+func (s *Store) Update(fn func([]task.Task) ([]task.Task, error)) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	if err := s.ensure(); err != nil {
+		return err
+	}
+
+	data, err := os.ReadFile(s.path)
+	if err != nil {
+		return err
+	}
+
+	var tasks []task.Task
+	if len(data) != 0 {
+		if err := json.Unmarshal(data, &tasks); err != nil {
+			return err
+		}
+	}
+
+	tasks, err = fn(tasks)
+	if err != nil {
+		return err
+	}
+
+	data, err = json.MarshalIndent(tasks, "", "  ")
+	if err != nil {
+		return err
+	}
+
+	return os.WriteFile(s.path, data, 0644)
+}
+
 func (s *Store) ensure() error {
 	dir := filepath.Dir(s.path)
 	if err := os.MkdirAll(dir, 0755); err != nil {
