@@ -14,11 +14,11 @@ type Store struct {
 	mu   sync.Mutex
 }
 
-func New(path string) *Store {
+func NewFileStore(path string) *Store {
 	return &Store{path: path}
 }
 
-func (s *Store) Read() ([]task.Task, error) {
+func (s *Store) Load() ([]task.Task, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
@@ -43,7 +43,7 @@ func (s *Store) Read() ([]task.Task, error) {
 	return tasks, nil
 }
 
-func (s *Store) Update(tasks []task.Task) error {
+func (s *Store) Save(tasks []task.Task) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 

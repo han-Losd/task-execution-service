@@ -1,16 +1,17 @@
 package task
 
-import "time"
-
 const (
-	StatusNew  = "new"
-	StatusDone = "done"
+	StatusPending = "pending"
+	StatusRunning = "running"
+	StatusSuccess = "success"
+	StatusFailed  = "failed"
 )
 
 type Task struct {
-	ID        string    `json:"id"`
-	Title     string    `json:"title"`
-	Status    string    `json:"status"`
-	CreatedAt time.Time `json:"created_at"`
-	UpdatedAt time.Time `json:"updated_at"`
+	ID       int    `json:"id"`
+	Title    string `json:"title"`
+	Status   string `json:"status"`
+	Command  string `json:"command"`
+	Output   string `json:"output"`
+	ErrorMsg string `json:"error_msg"`
 }

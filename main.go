@@ -3,8 +3,8 @@ package main
 import (
 	"fmt"
 	"os"
+	"strconv"
 	"strings"
-	"time"
 
 	"todo/service"
 	"todo/store"
@@ -12,58 +12,69 @@ import (
 )
 
 func main() {
-	st := store.New("data/tasks.json")
-	srv := service.New(st)
+	fileStore := store.NewFileStore("data/tasks.json")
+	taskService := service.NewTaskService(fileStore)
 
-	if err := run(srv, os.Args[1:]); err != nil {
+	if len(os.Args) == 1 {
+		usage()
+		return
+	}
+
+	command := os.Args[1]
+	args := os.Args[2:]
+
+	var err error
+
+	switch command {
+	case "add":
+		err = addTask(taskService, args)
+	case "list":
+		err = listTasks(taskService)
+	case "get":
+		err = getTask(taskService, args)
+	case "update":
+		err = updateTask(taskService, args)
+	case "delete":
+		err = deleteTask(taskService, args)
+	case "run":
+		err = runTask(taskService, args)
+	case "help":
+		usage()
+		return
+	default:
+		err = fmt.Errorf("unknown command %q", command)
+	}
+
+	if err != nil {
 		fmt.Fprintf(os.Stderr, "error: %v\n\n", err)
-		printUsage()
+		usage()
 		os.Exit(1)
 	}
 }
 
-func run(srv *service.Service, args []string) error {
-	if len(args) == 0 {
-		printUsage()
-		return nil
-	}
-
-	switch args[0] {
-	case "add":
-		return add(srv, args[1:])
-	case "list":
-		return list(srv)
-	case "get":
-		return get(srv, args[1:])
-	case "update":
-		return update(srv, args[1:])
-	case "delete":
-		return del(srv, args[1:])
-	case "help":
-		printUsage()
-		return nil
-	default:
-		return fmt.Errorf("unknown command %q", args[0])
-	}
-}
-
-func add(srv *service.Service, args []string) error {
+func addTask(taskService *service.Service, args []string) error {
 	if len(args) < 1 {
 		return fmt.Errorf("add command requires a title")
 	}
 
-	t, err := srv.Add(args[0])
+	title := args[0]
+	command := ""
+	if len(args) > 1 {
+		command = strings.TrimSpace(strings.Join(args[1:], " "))
+	}
+
+	t, err := taskService.AddTask(title, command)
 	if err != nil {
 		return err
 	}
 
-	fmt.Printf("added task %s\n", t.ID)
+	fmt.Printf("added task %d\n", t.ID)
 	printTask(t)
 	return nil
 }
 
-func list(srv *service.Service) error {
-	tasks, err := srv.List()
+func listTasks(taskService *service.Service) error {
+	tasks, err := taskService.ListTasks()
 	if err != nil {
 		return err
 	}
@@ -73,19 +84,20 @@ func list(srv *service.Service) error {
 		return nil
 	}
 
-	for _, current := range tasks {
-		printTask(current)
+	for _, t := range tasks {
+		printTask(t)
 	}
 
 	return nil
 }
 
-func get(srv *service.Service, args []string) error {
-	if len(args) < 1 {
-		return fmt.Errorf("get command requires a task id")
+func getTask(taskService *service.Service, args []string) error {
+	id, err := parseID(args)
+	if err != nil {
+		return err
 	}
 
-	t, err := srv.Get(args[0])
+	t, err := taskService.GetID(id)
 	if err != nil {
 		return err
 	}
@@ -94,73 +106,99 @@ func get(srv *service.Service, args []string) error {
 	return nil
 }
 
-func update(srv *service.Service, args []string) error {
+func updateTask(taskService *service.Service, args []string) error {
 	if len(args) < 2 {
 		return fmt.Errorf("update command requires a task id and title")
 	}
 
+	id, err := strconv.Atoi(args[0])
+	if err != nil {
+		return fmt.Errorf("invalid task id: %q", args[0])
+	}
+	title := args[1]
 	status := ""
+	command := ""
 	if len(args) > 2 {
 		status = args[2]
 	}
+	if len(args) > 3 {
+		command = strings.TrimSpace(strings.Join(args[3:], " "))
+	}
 
-	t, err := srv.Update(args[0], args[1], status)
+	t, err := taskService.UpdateTask(id, title, status, command)
 	if err != nil {
 		return err
 	}
 
-	fmt.Printf("updated task %s\n", t.ID)
+	fmt.Printf("updated task %d\n", t.ID)
 	printTask(t)
 	return nil
 }
 
-func del(srv *service.Service, args []string) error {
-	if len(args) < 1 {
-		return fmt.Errorf("delete command requires a task id")
-	}
-
-	if err := srv.Delete(args[0]); err != nil {
+func deleteTask(taskService *service.Service, args []string) error {
+	id, err := parseID(args)
+	if err != nil {
 		return err
 	}
 
-	fmt.Printf("deleted task %s\n", args[0])
+	if err := taskService.DeleteTask(id); err != nil {
+		return err
+	}
+
+	fmt.Printf("deleted task %d\n", id)
 	return nil
 }
 
-func printUsage() {
-	lines := []string{
-		"todo commands",
-		"",
-		"  add    \"task title\"",
-		"  list",
-		"  get    <task-id>",
-		"  update <task-id> \"new title\" [status]",
-		"  delete <task-id>",
-		"",
-		"status values",
-		"",
-		"  new",
-		"  done",
+func runTask(taskService *service.Service, args []string) error {
+	id, err := parseID(args)
+	if err != nil {
+		return err
 	}
 
-	fmt.Println(strings.Join(lines, "\n"))
+	t, err := taskService.RunTask(id)
+	if err != nil {
+		return err
+	}
+
+	fmt.Printf("ran task %d\n", t.ID)
+	printTask(t)
+	return nil
+}
+
+func parseID(args []string) (int, error) {
+	if len(args) != 1 {
+		return 0, fmt.Errorf("missing task id")
+	}
+
+	id, err := strconv.Atoi(args[0])
+	if err != nil {
+		return 0, fmt.Errorf("invalid task id: %q", args[0])
+	}
+
+	return id, nil
+}
+
+func usage() {
+	fmt.Println("Usage:")
+	fmt.Println("  go run . list")
+	fmt.Println("  go run . add <title> <command>")
+	fmt.Println("  go run . get <task id>")
+	fmt.Println("  go run . update <task id> <title> [status] [command]")
+	fmt.Println("  go run . delete <task id>")
+	fmt.Println("  go run . run <task id>")
 }
 
 func printTask(current task.Task) {
 	fmt.Printf(
-		"%s | %s | %s | created %s | updated %s\n",
+		"%d. [%s] %s | command=%s | output=%s\n",
 		current.ID,
 		current.Status,
 		current.Title,
-		formatTime(current.CreatedAt),
-		formatTime(current.UpdatedAt),
+		current.Command,
+		current.Output,
 	)
-}
 
-func formatTime(value time.Time) string {
-	if value.IsZero() {
-		return "-"
+	if current.ErrorMsg != "" {
+		fmt.Printf("error=%s\n", current.ErrorMsg)
 	}
-
-	return value.Format(time.RFC3339)
 }

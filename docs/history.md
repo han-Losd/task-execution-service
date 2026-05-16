@@ -8,4 +8,10 @@ The current recovery starts from a simple first iteration:
 - file-backed task storage
 - JSON data file in `data/tasks.json`
 
-Later iterations can add task execution, scheduling, worker coordination, retries, and shutdown handling.
+The next iteration starts to add `run`:
+
+- tasks can keep a command
+- `todo run <task-id>` runs the command directly
+- output and error are written back to the task
+
+Later iterations can add scheduling, worker coordination, retries, and shutdown handling.
