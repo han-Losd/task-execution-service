@@ -4,17 +4,20 @@ import (
 	"fmt"
 	"strings"
 
-	"todo/runner"
 	"todo/store"
 	"todo/task"
 )
 
 type Service struct {
-	store *store.Store
+	store    *store.Store
+	executor *Executor
 }
 
-func NewTaskService(st *store.Store) *Service {
-	return &Service{store: st}
+func NewTaskService(st *store.Store, executor *Executor) *Service {
+	return &Service{
+		store:    st,
+		executor: executor,
+	}
 }
 
 func (s *Service) AddTask(title, command string) (task.Task, error) {
@@ -136,7 +139,7 @@ func (s *Service) RunTask(id int) (task.Task, error) {
 		return task.Task{}, fmt.Errorf("run task %d: %w", id, err)
 	}
 
-	for i, t := range tasks {
+	for _, t := range tasks {
 		if t.ID != id {
 			continue
 		}
@@ -145,37 +148,52 @@ func (s *Service) RunTask(id int) (task.Task, error) {
 			return task.Task{}, fmt.Errorf("run task %d: command is empty", id)
 		}
 
-		t.Status = task.StatusRunning
-		tasks[i] = t
-
-		if err := s.store.Save(tasks); err != nil {
+		if err := s.executor.Submit(t); err != nil {
 			return task.Task{}, fmt.Errorf("run task %d: %w", id, err)
-		}
-
-		out, runErr := runner.Run(t.Command)
-		t.Output = out
-		t.ErrorMsg = ""
-		if runErr != nil {
-			t.Status = task.StatusFailed
-			t.ErrorMsg = runErr.Error()
-		} else {
-			t.Status = task.StatusSuccess
-		}
-
-		tasks[i] = t
-
-		if err := s.store.Save(tasks); err != nil {
-			return task.Task{}, fmt.Errorf("run task %d: %w", id, err)
-		}
-
-		if runErr != nil {
-			return t, fmt.Errorf("run task %d: %w", id, runErr)
 		}
 
 		return t, nil
 	}
 
 	return task.Task{}, fmt.Errorf("run task %d: not found", id)
+}
+
+func (s *Service) HandleStart(start ExecuteStart) error {
+	tasks, err := s.store.Load()
+	if err != nil {
+		return err
+	}
+
+	for i := range tasks {
+		if tasks[i].ID == start.TaskID {
+			tasks[i].Status = task.StatusRunning
+			return s.store.Save(tasks)
+		}
+	}
+
+	return nil
+}
+
+func (s *Service) HandleResult(result ExecuteResult) error {
+	tasks, err := s.store.Load()
+	if err != nil {
+		return err
+	}
+
+	for i := range tasks {
+		if tasks[i].ID == result.TaskID {
+			tasks[i].Output = result.Output
+			tasks[i].ErrorMsg = result.ErrorMsg
+			if result.ErrorMsg != "" {
+				tasks[i].Status = task.StatusFailed
+			} else {
+				tasks[i].Status = task.StatusSuccess
+			}
+			return s.store.Save(tasks)
+		}
+	}
+
+	return nil
 }
 
 func nextID(tasks []task.Task) int {

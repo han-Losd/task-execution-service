@@ -5,6 +5,7 @@ import (
 	"os"
 	"strconv"
 	"strings"
+	"time"
 
 	"todo/service"
 	"todo/store"
@@ -13,7 +14,27 @@ import (
 
 func main() {
 	fileStore := store.NewFileStore("data/tasks.json")
-	taskService := service.NewTaskService(fileStore)
+	executor := service.NewExecutor(1, 10)
+	executor.Start()
+	defer executor.Stop()
+
+	taskService := service.NewTaskService(fileStore, executor)
+
+	go func() {
+		for start := range executor.Starts() {
+			if err := taskService.HandleStart(start); err != nil {
+				fmt.Fprintf(os.Stderr, "handle start error: %v\n", err)
+			}
+		}
+	}()
+
+	go func() {
+		for result := range executor.Results() {
+			if err := taskService.HandleResult(result); err != nil {
+				fmt.Fprintf(os.Stderr, "handle result error: %v\n", err)
+			}
+		}
+	}()
 
 	if len(os.Args) == 1 {
 		usage()
@@ -50,6 +71,8 @@ func main() {
 		usage()
 		os.Exit(1)
 	}
+
+	time.Sleep(500 * time.Millisecond)
 }
 
 func addTask(taskService *service.Service, args []string) error {
@@ -160,7 +183,7 @@ func runTask(taskService *service.Service, args []string) error {
 		return err
 	}
 
-	fmt.Printf("ran task %d\n", t.ID)
+	fmt.Printf("submitted task %d\n", t.ID)
 	printTask(t)
 	return nil
 }
