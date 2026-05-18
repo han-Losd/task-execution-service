@@ -12,6 +12,8 @@ type Service struct {
 	executor *Executor
 }
 
+const recoveredRunningMsg = "recovered from interrupted execution"
+
 func NewTaskService(st *store.Store, executor *Executor) *Service {
 	return &Service{
 		store:    st,
@@ -90,6 +92,71 @@ func (s *Service) DeleteTask(id int) error {
 		return nil, fmt.Errorf("delete task %d: not found", id)
 	}); err != nil {
 		return err
+	}
+
+	return nil
+}
+
+func (s *Service) RecoverTasks() error {
+	return s.store.Update(func(tasks []task.Task) ([]task.Task, error) {
+		for i := range tasks {
+			task.ApplyRetryDefaults(&tasks[i])
+
+			if tasks[i].Status != task.StatusRunning {
+				continue
+			}
+
+			tasks[i].Status = task.StatusQueued
+			if tasks[i].ErrorMsg == "" {
+				tasks[i].ErrorMsg = recoveredRunningMsg
+			} else {
+				tasks[i].ErrorMsg = fmt.Sprintf("%s; %s", tasks[i].ErrorMsg, recoveredRunningMsg)
+			}
+		}
+
+		return tasks, nil
+	})
+}
+
+func (s *Service) ResumeQueuedTasks() error {
+	tasks, err := s.store.Load()
+	if err != nil {
+		return fmt.Errorf("resume queued tasks: %w", err)
+	}
+
+	for _, current := range tasks {
+		task.ApplyRetryDefaults(&current)
+		if current.Status != task.StatusQueued {
+			continue
+		}
+
+		if err := s.executor.Submit(current); err != nil {
+			updateErr := s.store.Update(func(tasks []task.Task) ([]task.Task, error) {
+				for i := range tasks {
+					if tasks[i].ID != current.ID {
+						continue
+					}
+
+					if tasks[i].Status != task.StatusQueued {
+						return nil, fmt.Errorf("resume queued task %d: found status %s", current.ID, tasks[i].Status)
+					}
+
+					if tasks[i].ErrorMsg == "" {
+						tasks[i].ErrorMsg = err.Error()
+					} else {
+						tasks[i].ErrorMsg = fmt.Sprintf("%s; resume dispatch failed: %v", tasks[i].ErrorMsg, err)
+					}
+					return tasks, nil
+				}
+
+				return nil, fmt.Errorf("resume queued task %d: not found", current.ID)
+			})
+			if updateErr != nil {
+				return fmt.Errorf("resume queued task %d: submit failed: %v, update failed: %v", current.ID, err, updateErr)
+			}
+
+			return fmt.Errorf("resume queued task %d: %w", current.ID, err)
+		}
 	}
 
 	return nil

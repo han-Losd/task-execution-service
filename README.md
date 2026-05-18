@@ -45,4 +45,5 @@ Status meaning in the current model:
 
 - `attempts` is incremented when a queued task is confirmed as `running`
 - failed attempts below the retry limit are automatically requeued
-- this version is still a short-lived CLI process; graceful shutdown and long-running service mode are not done yet
+- startup recovery converts stale `running` tasks back to `queued` and resumes queued work
+- this version is still a short-lived CLI process; long-running service mode is not done yet

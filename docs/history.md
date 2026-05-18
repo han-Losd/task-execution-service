@@ -15,6 +15,7 @@ The next iteration starts to add `run`:
 - failed attempts below the retry limit are automatically requeued
 - task status moves through ready, queued, running, success or failed
 - output and error are written back through event handling
+- startup recovery moves stale `running` tasks back to `queued` and resumes queued work
 - active tasks are protected from delete while in queued or running
 - `failed` is terminal and must be reset to `ready` before rerun
 - requeue dispatch failures leave the task in `queued` for later recovery

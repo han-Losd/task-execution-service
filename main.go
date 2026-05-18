@@ -23,9 +23,14 @@ func main() {
 	fileStore := store.NewFileStore("data/tasks.json")
 	commandRunner := runner.NewShellRunner()
 	executor := service.NewExecutor(1, 10, commandRunner)
-	executor.Start(ctx)
-
 	taskService := service.NewTaskService(fileStore, executor)
+
+	if err := taskService.RecoverTasks(); err != nil {
+		fmt.Fprintf(os.Stderr, "error: recover tasks: %v\n", err)
+		os.Exit(1)
+	}
+
+	executor.Start(ctx)
 
 	var eventWG sync.WaitGroup
 	eventWG.Add(1)
@@ -41,6 +46,11 @@ func main() {
 		executor.Stop()
 		eventWG.Wait()
 	}()
+
+	if err := taskService.ResumeQueuedTasks(); err != nil {
+		fmt.Fprintf(os.Stderr, "error: resume queued tasks: %v\n", err)
+		os.Exit(1)
+	}
 
 	if len(os.Args) == 1 {
 		usage()
