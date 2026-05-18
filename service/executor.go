@@ -40,8 +40,6 @@ type Executor struct {
 	wg          sync.WaitGroup
 	mu          sync.Mutex
 	state       string
-	ctx         context.Context
-	cancel      context.CancelFunc
 	taskTimeout time.Duration
 }
 
@@ -76,13 +74,15 @@ func (e *Executor) Start(ctx context.Context) {
 		return
 	}
 
-	if ctx == nil {
-		ctx = context.Background()
-	}
-
-	e.ctx, e.cancel = context.WithCancel(ctx)
 	e.state = ExecutorRunning
 	e.mu.Unlock()
+
+	if ctx != nil {
+		go func() {
+			<-ctx.Done()
+			e.Stop()
+		}()
+	}
 
 	for i := 0; i < e.workerCount; i++ {
 		e.wg.Add(1)
@@ -103,9 +103,6 @@ func (e *Executor) Stop() {
 	}
 
 	e.state = ExecutorStopping
-	if e.cancel != nil {
-		e.cancel()
-	}
 	close(e.taskCh)
 	e.mu.Unlock()
 
@@ -143,34 +140,25 @@ func (e *Executor) Events() <-chan Event {
 func (e *Executor) worker() {
 	defer e.wg.Done()
 
-	for {
-		select {
-		case <-e.ctx.Done():
-			return
-		case taskToRun, ok := <-e.taskCh:
-			if !ok {
-				return
-			}
-
-			e.eventCh <- Event{
-				Type:   EventStart,
-				TaskID: taskToRun.ID,
-			}
-
-			taskCtx, cancel := context.WithTimeout(e.ctx, e.taskTimeout)
-			output, err := e.runner.RunCommand(taskCtx, taskToRun.Command)
-			cancel()
-
-			result := Event{
-				Type:   EventResult,
-				TaskID: taskToRun.ID,
-				Output: output,
-			}
-			if err != nil {
-				result.ErrorMsg = err.Error()
-			}
-
-			e.eventCh <- result
+	for taskToRun := range e.taskCh {
+		e.eventCh <- Event{
+			Type:   EventStart,
+			TaskID: taskToRun.ID,
 		}
+
+		taskCtx, cancel := context.WithTimeout(context.Background(), e.taskTimeout)
+		output, err := e.runner.RunCommand(taskCtx, taskToRun.Command)
+		cancel()
+
+		result := Event{
+			Type:   EventResult,
+			TaskID: taskToRun.ID,
+			Output: output,
+		}
+		if err != nil {
+			result.ErrorMsg = err.Error()
+		}
+
+		e.eventCh <- result
 	}
 }

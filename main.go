@@ -4,8 +4,11 @@ import (
 	"context"
 	"fmt"
 	"os"
+	"os/signal"
 	"strconv"
 	"strings"
+	"sync"
+	"syscall"
 
 	"todo/runner"
 	"todo/service"
@@ -14,7 +17,8 @@ import (
 )
 
 func main() {
-	ctx := context.Background()
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
 
 	fileStore := store.NewFileStore("data/tasks.json")
 	commandRunner := runner.NewShellRunner()
@@ -23,12 +27,19 @@ func main() {
 
 	taskService := service.NewTaskService(fileStore, executor)
 
+	var eventWG sync.WaitGroup
+	eventWG.Add(1)
 	go func() {
+		defer eventWG.Done()
 		for event := range executor.Events() {
 			if err := taskService.HandleEvent(event); err != nil {
 				fmt.Fprintf(os.Stderr, "handle event error: %v\n", err)
 			}
 		}
+	}()
+	defer func() {
+		executor.Stop()
+		eventWG.Wait()
 	}()
 
 	if len(os.Args) == 1 {

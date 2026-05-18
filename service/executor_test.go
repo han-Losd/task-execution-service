@@ -1,0 +1,148 @@
+package service
+
+import (
+	"context"
+	"testing"
+	"time"
+
+	"todo/task"
+)
+
+type blockingRunner struct {
+	started chan struct{}
+	release chan struct{}
+}
+
+func newBlockingRunner() *blockingRunner {
+	return &blockingRunner{
+		started: make(chan struct{}),
+		release: make(chan struct{}),
+	}
+}
+
+func (r *blockingRunner) RunCommand(ctx context.Context, command string) (string, error) {
+	select {
+	case <-r.started:
+	default:
+		close(r.started)
+	}
+
+	select {
+	case <-r.release:
+		return "done", nil
+	case <-ctx.Done():
+		return "", ctx.Err()
+	}
+}
+
+func TestExecutorStopDrainsRunningTaskAndClosesEvents(t *testing.T) {
+	runner := newBlockingRunner()
+	executor := NewExecutor(1, 2, runner)
+	executor.Start(context.Background())
+
+	if err := executor.Submit(task.Task{ID: 1, Command: "echo ok"}); err != nil {
+		t.Fatalf("Submit() error = %v", err)
+	}
+
+	select {
+	case <-runner.started:
+	case <-time.After(time.Second):
+		t.Fatal("task did not start")
+	}
+
+	stopDone := make(chan struct{})
+	go func() {
+		executor.Stop()
+		close(stopDone)
+	}()
+
+	select {
+	case <-stopDone:
+		t.Fatal("Stop() returned before running task completed")
+	case <-time.After(50 * time.Millisecond):
+	}
+
+	close(runner.release)
+
+	var events []Event
+collect:
+	for {
+		select {
+		case event, ok := <-executor.Events():
+			if !ok {
+				break collect
+			}
+			events = append(events, event)
+		case <-time.After(time.Second):
+			t.Fatal("timed out waiting for executor events to close")
+		}
+	}
+
+	select {
+	case <-stopDone:
+	case <-time.After(time.Second):
+		t.Fatal("Stop() did not return after task completed")
+	}
+
+	if len(events) != 2 {
+		t.Fatalf("events count = %d, want 2", len(events))
+	}
+	if events[0].Type != EventStart {
+		t.Fatalf("first event = %s, want %s", events[0].Type, EventStart)
+	}
+	if events[1].Type != EventResult {
+		t.Fatalf("second event = %s, want %s", events[1].Type, EventResult)
+	}
+	if events[1].ErrorMsg != "" {
+		t.Fatalf("result error = %q, want empty", events[1].ErrorMsg)
+	}
+}
+
+func TestExecutorRejectsSubmitAfterStop(t *testing.T) {
+	executor := NewExecutor(1, 1, nil)
+	executor.Start(context.Background())
+	executor.Stop()
+
+	if err := executor.Submit(task.Task{ID: 1, Command: "echo ok"}); err == nil {
+		t.Fatal("Submit() succeeded after executor stopped")
+	}
+}
+
+func TestExecutorStopDoesNotCancelRunningTask(t *testing.T) {
+	runner := newBlockingRunner()
+	executor := NewExecutor(1, 1, runner)
+	executor.Start(context.Background())
+
+	if err := executor.Submit(task.Task{ID: 1, Command: "echo ok"}); err != nil {
+		t.Fatalf("Submit() error = %v", err)
+	}
+
+	select {
+	case <-runner.started:
+	case <-time.After(time.Second):
+		t.Fatal("task did not start")
+	}
+
+	resultDone := make(chan Event, 1)
+	go func() {
+		for event := range executor.Events() {
+			if event.Type == EventResult {
+				resultDone <- event
+				return
+			}
+		}
+	}()
+
+	go executor.Stop()
+	time.Sleep(50 * time.Millisecond)
+	close(runner.release)
+
+	select {
+	case event := <-resultDone:
+		if event.ErrorMsg != "" {
+			t.Fatalf("result error = %q, want empty", event.ErrorMsg)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("timed out waiting for result event")
+	}
+}
