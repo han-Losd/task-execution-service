@@ -1,0 +1,186 @@
+package service
+
+import (
+	"strings"
+	"testing"
+
+	"todo/store"
+	"todo/task"
+)
+
+func seedTasks(t *testing.T, st *store.Store, seeded []task.Task) {
+	t.Helper()
+
+	if err := st.Update(func([]task.Task) ([]task.Task, error) {
+		return seeded, nil
+	}); err != nil {
+		t.Fatalf("seed tasks: %v", err)
+	}
+}
+
+func TestDeleteTaskRejectsActiveTask(t *testing.T) {
+	for _, status := range []string{task.StatusQueued, task.StatusRunning} {
+		t.Run(status, func(t *testing.T) {
+			st := store.NewFileStore(t.TempDir() + "/tasks.json")
+			executor := NewExecutor(1, 1, nil)
+			svc := NewTaskService(st, executor)
+
+			seedTasks(t, st, []task.Task{{
+				ID:          1,
+				Title:       "demo",
+				Status:      status,
+				Command:     "echo ok",
+				MaxAttempts: task.DefaultMaxAttempts,
+			}})
+
+			err := svc.DeleteTask(1)
+			if err == nil || !strings.Contains(err.Error(), "cannot delete active task") {
+				t.Fatalf("DeleteTask() error = %v, want active-task rejection", err)
+			}
+
+			tasks, err := st.Load()
+			if err != nil {
+				t.Fatalf("load tasks: %v", err)
+			}
+
+			if len(tasks) != 1 || tasks[0].Status != status {
+				t.Fatalf("tasks after delete = %#v, want original active task intact", tasks)
+			}
+		})
+	}
+}
+
+func TestRetryTaskRejectsFailedTask(t *testing.T) {
+	st := store.NewFileStore(t.TempDir() + "/tasks.json")
+	executor := NewExecutor(1, 1, nil)
+	svc := NewTaskService(st, executor)
+
+	original := task.Task{
+		ID:          1,
+		Title:       "demo",
+		Status:      task.StatusFailed,
+		Command:     "false",
+		Output:      "partial output",
+		ErrorMsg:    "command failed",
+		Attempts:    3,
+		MaxAttempts: 3,
+	}
+	seedTasks(t, st, []task.Task{original})
+
+	_, err := svc.RetryTask(1)
+	if err == nil || !strings.Contains(err.Error(), "failed task is terminal") {
+		t.Fatalf("RetryTask() error = %v, want terminal failed rejection", err)
+	}
+
+	tasks, err := st.Load()
+	if err != nil {
+		t.Fatalf("load tasks: %v", err)
+	}
+
+	if len(tasks) != 1 {
+		t.Fatalf("tasks count = %d, want 1", len(tasks))
+	}
+
+	got := tasks[0]
+	if got.Status != original.Status {
+		t.Fatalf("status = %s, want %s", got.Status, original.Status)
+	}
+	if got.Attempts != original.Attempts {
+		t.Fatalf("attempts = %d, want %d", got.Attempts, original.Attempts)
+	}
+	if got.Output != original.Output {
+		t.Fatalf("output = %q, want %q", got.Output, original.Output)
+	}
+	if got.ErrorMsg != original.ErrorMsg {
+		t.Fatalf("error_msg = %q, want %q", got.ErrorMsg, original.ErrorMsg)
+	}
+}
+
+func TestRetryTaskRestoresRetryTaskWhenDispatchFails(t *testing.T) {
+	st := store.NewFileStore(t.TempDir() + "/tasks.json")
+	executor := NewExecutor(1, 1, nil)
+	svc := NewTaskService(st, executor)
+
+	original := task.Task{
+		ID:          1,
+		Title:       "demo",
+		Status:      task.StatusRetry,
+		Command:     "false",
+		Output:      "partial output",
+		ErrorMsg:    "command failed",
+		Attempts:    2,
+		MaxAttempts: 3,
+	}
+	seedTasks(t, st, []task.Task{original})
+
+	_, err := svc.RetryTask(1)
+	if err == nil || !strings.Contains(err.Error(), "executor not started") {
+		t.Fatalf("RetryTask() error = %v, want executor-not-started failure", err)
+	}
+
+	tasks, err := st.Load()
+	if err != nil {
+		t.Fatalf("load tasks: %v", err)
+	}
+
+	if len(tasks) != 1 {
+		t.Fatalf("tasks count = %d, want 1", len(tasks))
+	}
+
+	got := tasks[0]
+	if got.Status != original.Status {
+		t.Fatalf("status = %s, want %s", got.Status, original.Status)
+	}
+	if got.Attempts != original.Attempts {
+		t.Fatalf("attempts = %d, want %d", got.Attempts, original.Attempts)
+	}
+	if got.Output != original.Output {
+		t.Fatalf("output = %q, want %q", got.Output, original.Output)
+	}
+	if !strings.Contains(got.ErrorMsg, original.ErrorMsg) || !strings.Contains(got.ErrorMsg, "dispatch failed") {
+		t.Fatalf("error_msg = %q, want original failure plus dispatch failure", got.ErrorMsg)
+	}
+}
+
+func TestRunTaskRestoresReadyTaskWhenDispatchFails(t *testing.T) {
+	st := store.NewFileStore(t.TempDir() + "/tasks.json")
+	executor := NewExecutor(1, 1, nil)
+	svc := NewTaskService(st, executor)
+
+	original := task.Task{
+		ID:          1,
+		Title:       "demo",
+		Status:      task.StatusReady,
+		Command:     "echo ok",
+		MaxAttempts: task.DefaultMaxAttempts,
+	}
+	seedTasks(t, st, []task.Task{original})
+
+	_, err := svc.RunTask(1)
+	if err == nil || !strings.Contains(err.Error(), "executor not started") {
+		t.Fatalf("RunTask() error = %v, want executor-not-started failure", err)
+	}
+
+	tasks, err := st.Load()
+	if err != nil {
+		t.Fatalf("load tasks: %v", err)
+	}
+
+	if len(tasks) != 1 {
+		t.Fatalf("tasks count = %d, want 1", len(tasks))
+	}
+
+	got := tasks[0]
+	if got.Status != original.Status {
+		t.Fatalf("status = %s, want %s", got.Status, original.Status)
+	}
+	if got.Attempts != original.Attempts {
+		t.Fatalf("attempts = %d, want %d", got.Attempts, original.Attempts)
+	}
+	if got.Output != original.Output {
+		t.Fatalf("output = %q, want %q", got.Output, original.Output)
+	}
+	if !strings.Contains(got.ErrorMsg, "executor not started") {
+		t.Fatalf("error_msg = %q, want submit failure", got.ErrorMsg)
+	}
+}

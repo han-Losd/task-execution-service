@@ -26,37 +26,7 @@ func (s *Store) Load() ([]task.Task, error) {
 		return nil, err
 	}
 
-	data, err := os.ReadFile(s.path)
-	if err != nil {
-		return nil, err
-	}
-
-	if len(data) == 0 {
-		return []task.Task{}, nil
-	}
-
-	var tasks []task.Task
-	if err := json.Unmarshal(data, &tasks); err != nil {
-		return nil, err
-	}
-
-	return tasks, nil
-}
-
-func (s *Store) Save(tasks []task.Task) error {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-
-	if err := s.ensure(); err != nil {
-		return err
-	}
-
-	data, err := json.MarshalIndent(tasks, "", "  ")
-	if err != nil {
-		return err
-	}
-
-	return os.WriteFile(s.path, data, 0644)
+	return s.loadUnlocked()
 }
 
 func (s *Store) Update(fn func([]task.Task) ([]task.Task, error)) error {
@@ -67,16 +37,9 @@ func (s *Store) Update(fn func([]task.Task) ([]task.Task, error)) error {
 		return err
 	}
 
-	data, err := os.ReadFile(s.path)
+	tasks, err := s.loadUnlocked()
 	if err != nil {
 		return err
-	}
-
-	var tasks []task.Task
-	if len(data) != 0 {
-		if err := json.Unmarshal(data, &tasks); err != nil {
-			return err
-		}
 	}
 
 	tasks, err = fn(tasks)
@@ -84,7 +47,27 @@ func (s *Store) Update(fn func([]task.Task) ([]task.Task, error)) error {
 		return err
 	}
 
-	data, err = json.MarshalIndent(tasks, "", "  ")
+	return s.writeUnlocked(tasks)
+}
+
+func (s *Store) loadUnlocked() ([]task.Task, error) {
+	data, err := os.ReadFile(s.path)
+	if err != nil {
+		return nil, err
+	}
+
+	var tasks []task.Task
+	if len(data) != 0 {
+		if err := json.Unmarshal(data, &tasks); err != nil {
+			return nil, err
+		}
+	}
+
+	return tasks, nil
+}
+
+func (s *Store) writeUnlocked(tasks []task.Task) error {
+	data, err := json.MarshalIndent(tasks, "", "  ")
 	if err != nil {
 		return err
 	}

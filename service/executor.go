@@ -50,6 +50,14 @@ func NewExecutor(workerCount, queueSize int, cmdRunner runner.Runner) *Executor 
 		cmdRunner = runner.NewShellRunner()
 	}
 
+	if workerCount <= 0 {
+		workerCount = 1
+	}
+
+	if queueSize <= 0 {
+		queueSize = 1
+	}
+
 	return &Executor{
 		workerCount: workerCount,
 		taskCh:      make(chan task.Task, queueSize),

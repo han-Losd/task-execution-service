@@ -14,8 +14,7 @@ import (
 )
 
 func main() {
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
+	ctx := context.Background()
 
 	fileStore := store.NewFileStore("data/tasks.json")
 	commandRunner := runner.NewShellRunner()
@@ -55,6 +54,8 @@ func main() {
 		err = deleteTask(taskService, args)
 	case "run":
 		err = runTask(taskService, args)
+	case "retry":
+		err = retryTask(taskService, args)
 	case "help":
 		usage()
 		return
@@ -125,21 +126,37 @@ func getTask(taskService *service.Service, args []string) error {
 
 func updateTask(taskService *service.Service, args []string) error {
 	if len(args) < 2 {
-		return fmt.Errorf("update command requires a task id and title")
+		return fmt.Errorf("update command requires a task id and at least one update field")
 	}
 
 	id, err := strconv.Atoi(args[0])
 	if err != nil {
 		return fmt.Errorf("invalid task id: %q", args[0])
 	}
-	title := args[1]
+
+	updates := args[1:]
+	title := ""
 	status := ""
 	command := ""
-	if len(args) > 2 {
-		status = args[2]
-	}
-	if len(args) > 3 {
-		command = strings.TrimSpace(strings.Join(args[3:], " "))
+
+	// Allow `update <id> ready` to reset a task without forcing a title.
+	if updates[0] == task.StatusReady {
+		status = task.StatusReady
+		if len(updates) > 1 {
+			command = strings.TrimSpace(strings.Join(updates[1:], " "))
+		}
+	} else {
+		title = updates[0]
+		if len(updates) > 1 {
+			if updates[1] == task.StatusReady {
+				status = task.StatusReady
+				if len(updates) > 2 {
+					command = strings.TrimSpace(strings.Join(updates[2:], " "))
+				}
+			} else {
+				command = strings.TrimSpace(strings.Join(updates[1:], " "))
+			}
+		}
 	}
 
 	t, err := taskService.UpdateTask(id, title, status, command)
@@ -182,6 +199,22 @@ func runTask(taskService *service.Service, args []string) error {
 	return nil
 }
 
+func retryTask(taskService *service.Service, args []string) error {
+	id, err := parseID(args)
+	if err != nil {
+		return err
+	}
+
+	t, err := taskService.RetryTask(id)
+	if err != nil {
+		return err
+	}
+
+	fmt.Printf("retry queued for task %d\n", t.ID)
+	printTask(t)
+	return nil
+}
+
 func parseID(args []string) (int, error) {
 	if len(args) != 1 {
 		return 0, fmt.Errorf("missing task id")
@@ -200,22 +233,30 @@ func usage() {
 	fmt.Println("  go run . list")
 	fmt.Println("  go run . add <title> <command>")
 	fmt.Println("  go run . get <task id>")
-	fmt.Println("  go run . update <task id> <title> [status] [command]")
+	fmt.Println("  go run . update <task id> <title> [ready] [command]")
+	fmt.Println("  go run . update <task id> ready [command]")
 	fmt.Println("  go run . delete <task id>")
 	fmt.Println("  go run . run <task id>")
+	fmt.Println("  go run . retry <task id>")
 }
 
 func printTask(current task.Task) {
-	fmt.Printf(
-		"%d. [%s] %s | command=%s | output=%s\n",
-		current.ID,
-		current.Status,
-		current.Title,
-		current.Command,
-		current.Output,
-	)
+	task.ApplyRetryDefaults(&current)
+
+	fmt.Printf("%d. [%s] %s\n", current.ID, current.Status, current.Title)
+	fmt.Printf("command=%s\n", current.Command)
+
+	if current.Attempts > 0 || current.Status == task.StatusRetry || current.Status == task.StatusFailed {
+		fmt.Printf("attempts=%d/%d\n", current.Attempts, current.MaxAttempts)
+	}
+
+	if current.Output != "" {
+		fmt.Printf("output=%s\n", current.Output)
+	}
 
 	if current.ErrorMsg != "" {
 		fmt.Printf("error=%s\n", current.ErrorMsg)
 	}
+
+	fmt.Println()
 }
