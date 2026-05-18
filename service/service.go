@@ -96,16 +96,7 @@ func (s *Service) DeleteTask(id int) error {
 }
 
 func (s *Service) RunTask(id int) (task.Task, error) {
-	taskToDispatch, rollbackTask, err := s.prepareTaskDispatch("run", id, s.validateRunTask(id))
-	if err != nil {
-		return task.Task{}, err
-	}
-
-	return s.dispatchTask(taskToDispatch, rollbackTask)
-}
-
-func (s *Service) RetryTask(id int) (task.Task, error) {
-	taskToDispatch, rollbackTask, err := s.prepareTaskDispatch("retry", id, s.validateRetryTask(id))
+	taskToDispatch, rollbackTask, err := s.prepareTaskDispatch("run", id, s.checkRunTask(id))
 	if err != nil {
 		return task.Task{}, err
 	}
@@ -149,7 +140,7 @@ func (s *Service) prepareTaskDispatch(action string, id int, validate func(*task
 	return taskToDispatch, rollbackTask, nil
 }
 
-func (s *Service) validateRunTask(id int) func(*task.Task) error {
+func (s *Service) checkRunTask(id int) func(*task.Task) error {
 	return func(t *task.Task) error {
 		switch t.Status {
 		case task.StatusReady:
@@ -161,33 +152,10 @@ func (s *Service) validateRunTask(id int) func(*task.Task) error {
 			return fmt.Errorf("run task %d: already running", id)
 		case task.StatusSuccess:
 			return fmt.Errorf("run task %d: already finished", id)
-		case task.StatusRetry:
-			return fmt.Errorf("run task %d: task is waiting for retry", id)
 		case task.StatusFailed:
 			return fmt.Errorf("run task %d: failed task is terminal, reset it to ready before rerun", id)
 		default:
 			return fmt.Errorf("run task %d: unknown status %s", id, t.Status)
-		}
-	}
-}
-
-func (s *Service) validateRetryTask(id int) func(*task.Task) error {
-	return func(t *task.Task) error {
-		switch t.Status {
-		case task.StatusRetry:
-			return nil
-		case task.StatusFailed:
-			return fmt.Errorf("retry task %d: failed task is terminal", id)
-		case task.StatusReady:
-			return fmt.Errorf("retry task %d: task is ready, use run", id)
-		case task.StatusQueued:
-			return fmt.Errorf("retry task %d: already queued", id)
-		case task.StatusRunning:
-			return fmt.Errorf("retry task %d: already running", id)
-		case task.StatusSuccess:
-			return fmt.Errorf("retry task %d: successful task cannot retry", id)
-		default:
-			return fmt.Errorf("retry task %d: unknown status %s", id, t.Status)
 		}
 	}
 }
@@ -266,7 +234,8 @@ func (s *Service) HandleStart(event Event) error {
 }
 
 func (s *Service) HandleResult(event Event) error {
-	return s.store.Update(func(tasks []task.Task) ([]task.Task, error) {
+	var taskToDispatch task.Task
+	err := s.store.Update(func(tasks []task.Task) ([]task.Task, error) {
 		for i := range tasks {
 			if tasks[i].ID != event.TaskID {
 				continue
@@ -281,7 +250,8 @@ func (s *Service) HandleResult(event Event) error {
 			tasks[i].ErrorMsg = event.ErrorMsg
 			if event.ErrorMsg != "" {
 				if tasks[i].Attempts < tasks[i].MaxAttempts {
-					tasks[i].Status = task.StatusRetry
+					tasks[i].Status = task.StatusQueued
+					taskToDispatch = tasks[i]
 				} else {
 					tasks[i].Status = task.StatusFailed
 				}
@@ -294,6 +264,38 @@ func (s *Service) HandleResult(event Event) error {
 
 		return nil, fmt.Errorf("handle result task %d: not found", event.TaskID)
 	})
+	if err != nil {
+		return err
+	}
+
+	if taskToDispatch.ID == 0 {
+		return nil
+	}
+
+	if err := s.executor.Submit(taskToDispatch); err != nil {
+		return s.store.Update(func(tasks []task.Task) ([]task.Task, error) {
+			for i := range tasks {
+				if tasks[i].ID != taskToDispatch.ID {
+					continue
+				}
+
+				if tasks[i].Status != task.StatusQueued {
+					return nil, fmt.Errorf("handle result task %d: requeue dispatch found status %s", taskToDispatch.ID, tasks[i].Status)
+				}
+
+				if tasks[i].ErrorMsg == "" {
+					tasks[i].ErrorMsg = err.Error()
+				} else {
+					tasks[i].ErrorMsg = fmt.Sprintf("%s; requeue dispatch failed: %v", tasks[i].ErrorMsg, err)
+				}
+				return tasks, nil
+			}
+
+			return nil, fmt.Errorf("handle result task %d: requeue dispatch target not found", taskToDispatch.ID)
+		})
+	}
+
+	return nil
 }
 
 func (s *Service) UpdateTask(id int, title, statusText, command string) (task.Task, error) {
@@ -335,7 +337,7 @@ func (s *Service) UpdateTask(id int, title, statusText, command string) (task.Ta
 					t.Attempts = 0
 					t.Output = ""
 					t.ErrorMsg = ""
-					if task.IsFinishedStatus(t.Status) || t.Status == task.StatusRetry {
+					if task.IsFinishedStatus(t.Status) {
 						t.Status = task.StatusReady
 					}
 				}

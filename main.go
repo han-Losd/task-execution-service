@@ -65,8 +65,6 @@ func main() {
 		err = deleteTask(taskService, args)
 	case "run":
 		err = runTask(taskService, args)
-	case "retry":
-		err = retryTask(taskService, args)
 	case "help":
 		usage()
 		return
@@ -210,22 +208,6 @@ func runTask(taskService *service.Service, args []string) error {
 	return nil
 }
 
-func retryTask(taskService *service.Service, args []string) error {
-	id, err := parseID(args)
-	if err != nil {
-		return err
-	}
-
-	t, err := taskService.RetryTask(id)
-	if err != nil {
-		return err
-	}
-
-	fmt.Printf("retry queued for task %d\n", t.ID)
-	printTask(t)
-	return nil
-}
-
 func parseID(args []string) (int, error) {
 	if len(args) != 1 {
 		return 0, fmt.Errorf("missing task id")
@@ -248,7 +230,6 @@ func usage() {
 	fmt.Println("  go run . update <task id> ready [command]")
 	fmt.Println("  go run . delete <task id>")
 	fmt.Println("  go run . run <task id>")
-	fmt.Println("  go run . retry <task id>")
 }
 
 func printTask(current task.Task) {
@@ -257,7 +238,7 @@ func printTask(current task.Task) {
 	fmt.Printf("%d. [%s] %s\n", current.ID, current.Status, current.Title)
 	fmt.Printf("command=%s\n", current.Command)
 
-	if current.Attempts > 0 || current.Status == task.StatusRetry || current.Status == task.StatusFailed {
+	if current.Attempts > 0 || current.Status == task.StatusFailed {
 		fmt.Printf("attempts=%d/%d\n", current.Attempts, current.MaxAttempts)
 	}
 

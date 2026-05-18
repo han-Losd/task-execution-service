@@ -3,6 +3,7 @@ package service
 import (
 	"strings"
 	"testing"
+	"time"
 
 	"todo/store"
 	"todo/task"
@@ -50,26 +51,34 @@ func TestDeleteTaskRejectsActiveTask(t *testing.T) {
 	}
 }
 
-func TestRetryTaskRejectsFailedTask(t *testing.T) {
+func TestHandleResultRequeuesTaskOnRetryableError(t *testing.T) {
 	st := store.NewFileStore(t.TempDir() + "/tasks.json")
-	executor := NewExecutor(1, 1, nil)
+	executor := &Executor{
+		taskCh: make(chan task.Task, 1),
+		state:  ExecutorRunning,
+	}
 	svc := NewTaskService(st, executor)
 
 	original := task.Task{
 		ID:          1,
 		Title:       "demo",
-		Status:      task.StatusFailed,
+		Status:      task.StatusRunning,
 		Command:     "false",
 		Output:      "partial output",
 		ErrorMsg:    "command failed",
-		Attempts:    3,
+		Attempts:    1,
 		MaxAttempts: 3,
 	}
 	seedTasks(t, st, []task.Task{original})
 
-	_, err := svc.RetryTask(1)
-	if err == nil || !strings.Contains(err.Error(), "failed task is terminal") {
-		t.Fatalf("RetryTask() error = %v, want terminal failed rejection", err)
+	err := svc.HandleResult(Event{
+		Type:     EventResult,
+		TaskID:   1,
+		Output:   "partial output",
+		ErrorMsg: "command failed",
+	})
+	if err != nil {
+		t.Fatalf("HandleResult() error = %v", err)
 	}
 
 	tasks, err := st.Load()
@@ -82,8 +91,8 @@ func TestRetryTaskRejectsFailedTask(t *testing.T) {
 	}
 
 	got := tasks[0]
-	if got.Status != original.Status {
-		t.Fatalf("status = %s, want %s", got.Status, original.Status)
+	if got.Status != task.StatusQueued {
+		t.Fatalf("status = %s, want %s", got.Status, task.StatusQueued)
 	}
 	if got.Attempts != original.Attempts {
 		t.Fatalf("attempts = %d, want %d", got.Attempts, original.Attempts)
@@ -94,9 +103,21 @@ func TestRetryTaskRejectsFailedTask(t *testing.T) {
 	if got.ErrorMsg != original.ErrorMsg {
 		t.Fatalf("error_msg = %q, want %q", got.ErrorMsg, original.ErrorMsg)
 	}
+
+	select {
+	case queued := <-executor.taskCh:
+		if queued.ID != original.ID {
+			t.Fatalf("queued task id = %d, want %d", queued.ID, original.ID)
+		}
+		if queued.Status != task.StatusQueued {
+			t.Fatalf("queued task status = %s, want %s", queued.Status, task.StatusQueued)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("expected task to be requeued")
+	}
 }
 
-func TestRetryTaskRestoresRetryTaskWhenDispatchFails(t *testing.T) {
+func TestHandleResultKeepsTaskQueuedWhenRetryDispatchFails(t *testing.T) {
 	st := store.NewFileStore(t.TempDir() + "/tasks.json")
 	executor := NewExecutor(1, 1, nil)
 	svc := NewTaskService(st, executor)
@@ -104,18 +125,23 @@ func TestRetryTaskRestoresRetryTaskWhenDispatchFails(t *testing.T) {
 	original := task.Task{
 		ID:          1,
 		Title:       "demo",
-		Status:      task.StatusRetry,
+		Status:      task.StatusRunning,
 		Command:     "false",
 		Output:      "partial output",
 		ErrorMsg:    "command failed",
-		Attempts:    2,
+		Attempts:    1,
 		MaxAttempts: 3,
 	}
 	seedTasks(t, st, []task.Task{original})
 
-	_, err := svc.RetryTask(1)
-	if err == nil || !strings.Contains(err.Error(), "executor not started") {
-		t.Fatalf("RetryTask() error = %v, want executor-not-started failure", err)
+	err := svc.HandleResult(Event{
+		Type:     EventResult,
+		TaskID:   1,
+		Output:   "partial output",
+		ErrorMsg: "command failed",
+	})
+	if err != nil {
+		t.Fatalf("HandleResult() error = %v", err)
 	}
 
 	tasks, err := st.Load()
@@ -128,8 +154,8 @@ func TestRetryTaskRestoresRetryTaskWhenDispatchFails(t *testing.T) {
 	}
 
 	got := tasks[0]
-	if got.Status != original.Status {
-		t.Fatalf("status = %s, want %s", got.Status, original.Status)
+	if got.Status != task.StatusQueued {
+		t.Fatalf("status = %s, want %s", got.Status, task.StatusQueued)
 	}
 	if got.Attempts != original.Attempts {
 		t.Fatalf("attempts = %d, want %d", got.Attempts, original.Attempts)
@@ -137,8 +163,46 @@ func TestRetryTaskRestoresRetryTaskWhenDispatchFails(t *testing.T) {
 	if got.Output != original.Output {
 		t.Fatalf("output = %q, want %q", got.Output, original.Output)
 	}
-	if !strings.Contains(got.ErrorMsg, original.ErrorMsg) || !strings.Contains(got.ErrorMsg, "dispatch failed") {
-		t.Fatalf("error_msg = %q, want original failure plus dispatch failure", got.ErrorMsg)
+	if !strings.Contains(got.ErrorMsg, original.ErrorMsg) || !strings.Contains(got.ErrorMsg, "requeue dispatch failed") {
+		t.Fatalf("error_msg = %q, want original failure plus requeue dispatch failure", got.ErrorMsg)
+	}
+}
+
+func TestHandleResultMarksFailedWhenAttemptsExhausted(t *testing.T) {
+	st := store.NewFileStore(t.TempDir() + "/tasks.json")
+	executor := NewExecutor(1, 1, nil)
+	svc := NewTaskService(st, executor)
+
+	original := task.Task{
+		ID:          1,
+		Title:       "demo",
+		Status:      task.StatusRunning,
+		Command:     "false",
+		Output:      "partial output",
+		ErrorMsg:    "command failed",
+		Attempts:    3,
+		MaxAttempts: 3,
+	}
+	seedTasks(t, st, []task.Task{original})
+
+	err := svc.HandleResult(Event{
+		Type:     EventResult,
+		TaskID:   1,
+		Output:   "partial output",
+		ErrorMsg: "command failed",
+	})
+	if err != nil {
+		t.Fatalf("HandleResult() error = %v", err)
+	}
+
+	tasks, err := st.Load()
+	if err != nil {
+		t.Fatalf("load tasks: %v", err)
+	}
+
+	got := tasks[0]
+	if got.Status != task.StatusFailed {
+		t.Fatalf("status = %s, want %s", got.Status, task.StatusFailed)
 	}
 }
 

@@ -6,7 +6,6 @@ const (
 	StatusReady   = "ready"
 	StatusQueued  = "queued"
 	StatusRunning = "running"
-	StatusRetry   = "retry"
 	StatusSuccess = "success"
 	StatusFailed  = "failed"
 )
@@ -24,7 +23,7 @@ type Task struct {
 
 func IsValidStatus(status string) bool {
 	switch status {
-	case StatusReady, StatusQueued, StatusRunning, StatusRetry, StatusSuccess, StatusFailed:
+	case StatusReady, StatusQueued, StatusRunning, StatusSuccess, StatusFailed:
 		return true
 	default:
 		return false
