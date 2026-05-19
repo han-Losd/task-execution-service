@@ -20,7 +20,7 @@ func seedTasks(t *testing.T, st *store.Store, seeded []task.Task) {
 }
 
 func TestDeleteTaskRejectsActiveTask(t *testing.T) {
-	for _, status := range []string{task.StatusQueued, task.StatusRunning} {
+	for _, status := range []string{task.StatusPending, task.StatusQueued, task.StatusRunning} {
 		t.Run(status, func(t *testing.T) {
 			st := store.NewFileStore(t.TempDir() + "/tasks.json")
 			executor := NewExecutor(1, 1, nil)
@@ -51,7 +51,7 @@ func TestDeleteTaskRejectsActiveTask(t *testing.T) {
 	}
 }
 
-func TestRecoverTasksMovesRunningToQueued(t *testing.T) {
+func TestRecoverTasksMovesInterruptedActiveTasksToPending(t *testing.T) {
 	st := store.NewFileStore(t.TempDir() + "/tasks.json")
 	svc := NewTaskService(st, NewExecutor(1, 1, nil))
 
@@ -83,8 +83,8 @@ func TestRecoverTasksMovesRunningToQueued(t *testing.T) {
 		t.Fatalf("load tasks: %v", err)
 	}
 
-	if tasks[0].Status != task.StatusQueued {
-		t.Fatalf("running task status = %s, want %s", tasks[0].Status, task.StatusQueued)
+	if tasks[0].Status != task.StatusPending {
+		t.Fatalf("running task status = %s, want %s", tasks[0].Status, task.StatusPending)
 	}
 	if tasks[0].Attempts != 1 {
 		t.Fatalf("running task attempts = %d, want 1", tasks[0].Attempts)
@@ -93,8 +93,8 @@ func TestRecoverTasksMovesRunningToQueued(t *testing.T) {
 		t.Fatalf("running task error = %q, want recovery marker", tasks[0].ErrorMsg)
 	}
 
-	if tasks[1].Status != task.StatusQueued {
-		t.Fatalf("queued task status = %s, want %s", tasks[1].Status, task.StatusQueued)
+	if tasks[1].Status != task.StatusPending {
+		t.Fatalf("queued task status = %s, want %s", tasks[1].Status, task.StatusPending)
 	}
 	if tasks[1].Attempts != 2 {
 		t.Fatalf("queued task attempts = %d, want 2", tasks[1].Attempts)
@@ -107,8 +107,8 @@ func TestRecoverTasksIsIdempotentWhenNoRunningTasksRemain(t *testing.T) {
 
 	seedTasks(t, st, []task.Task{{
 		ID:          1,
-		Title:       "queued task",
-		Status:      task.StatusQueued,
+		Title:       "pending task",
+		Status:      task.StatusPending,
 		Command:     "echo ok",
 		ErrorMsg:    recoveredRunningMsg,
 		Attempts:    1,
@@ -195,7 +195,7 @@ func TestHandleResultRequeuesTaskOnRetryableError(t *testing.T) {
 	}
 }
 
-func TestHandleResultKeepsTaskQueuedWhenRetryDispatchFails(t *testing.T) {
+func TestHandleResultMarksFailedWhenRetryDispatchCannotProceed(t *testing.T) {
 	st := store.NewFileStore(t.TempDir() + "/tasks.json")
 	executor := NewExecutor(1, 1, nil)
 	svc := NewTaskService(st, executor)
@@ -232,8 +232,8 @@ func TestHandleResultKeepsTaskQueuedWhenRetryDispatchFails(t *testing.T) {
 	}
 
 	got := tasks[0]
-	if got.Status != task.StatusQueued {
-		t.Fatalf("status = %s, want %s", got.Status, task.StatusQueued)
+	if got.Status != task.StatusFailed {
+		t.Fatalf("status = %s, want %s", got.Status, task.StatusFailed)
 	}
 	if got.Attempts != original.Attempts {
 		t.Fatalf("attempts = %d, want %d", got.Attempts, original.Attempts)
@@ -241,7 +241,7 @@ func TestHandleResultKeepsTaskQueuedWhenRetryDispatchFails(t *testing.T) {
 	if got.Output != original.Output {
 		t.Fatalf("output = %q, want %q", got.Output, original.Output)
 	}
-	if !strings.Contains(got.ErrorMsg, original.ErrorMsg) || !strings.Contains(got.ErrorMsg, "requeue dispatch failed") {
+	if !strings.Contains(got.ErrorMsg, original.ErrorMsg) || !strings.Contains(got.ErrorMsg, "dispatch failed") {
 		t.Fatalf("error_msg = %q, want original failure plus requeue dispatch failure", got.ErrorMsg)
 	}
 }
@@ -284,7 +284,7 @@ func TestHandleResultMarksFailedWhenAttemptsExhausted(t *testing.T) {
 	}
 }
 
-func TestResumeQueuedTasksSubmitsQueuedTasks(t *testing.T) {
+func TestResumePendingTasksSubmitsPendingTasks(t *testing.T) {
 	st := store.NewFileStore(t.TempDir() + "/tasks.json")
 	executor := &Executor{
 		taskCh: make(chan task.Task, 2),
@@ -295,8 +295,8 @@ func TestResumeQueuedTasksSubmitsQueuedTasks(t *testing.T) {
 	seedTasks(t, st, []task.Task{
 		{
 			ID:          1,
-			Title:       "queued task",
-			Status:      task.StatusQueued,
+			Title:       "pending task",
+			Status:      task.StatusPending,
 			Command:     "echo ok",
 			Attempts:    1,
 			MaxAttempts: 3,
@@ -310,8 +310,8 @@ func TestResumeQueuedTasksSubmitsQueuedTasks(t *testing.T) {
 		},
 	})
 
-	if err := svc.ResumeQueuedTasks(); err != nil {
-		t.Fatalf("ResumeQueuedTasks() error = %v", err)
+	if err := svc.ResumePendingTasks(); err != nil {
+		t.Fatalf("ResumePendingTasks() error = %v", err)
 	}
 
 	select {
@@ -333,24 +333,24 @@ func TestResumeQueuedTasksSubmitsQueuedTasks(t *testing.T) {
 	}
 }
 
-func TestResumeQueuedTasksKeepsQueuedStateWhenSubmitFails(t *testing.T) {
+func TestResumePendingTasksMarksFailedWhenExecutorIsUnavailable(t *testing.T) {
 	st := store.NewFileStore(t.TempDir() + "/tasks.json")
 	executor := NewExecutor(1, 1, nil)
 	svc := NewTaskService(st, executor)
 
 	seedTasks(t, st, []task.Task{{
 		ID:          1,
-		Title:       "queued task",
-		Status:      task.StatusQueued,
+		Title:       "pending task",
+		Status:      task.StatusPending,
 		Command:     "echo ok",
 		ErrorMsg:    "previous error",
 		Attempts:    1,
 		MaxAttempts: 3,
 	}})
 
-	err := svc.ResumeQueuedTasks()
-	if err == nil || !strings.Contains(err.Error(), "executor not started") {
-		t.Fatalf("ResumeQueuedTasks() error = %v, want executor-not-started failure", err)
+	err := svc.ResumePendingTasks()
+	if err != nil {
+		t.Fatalf("ResumePendingTasks() error = %v", err)
 	}
 
 	tasks, loadErr := st.Load()
@@ -358,15 +358,15 @@ func TestResumeQueuedTasksKeepsQueuedStateWhenSubmitFails(t *testing.T) {
 		t.Fatalf("load tasks: %v", loadErr)
 	}
 
-	if tasks[0].Status != task.StatusQueued {
-		t.Fatalf("status = %s, want %s", tasks[0].Status, task.StatusQueued)
+	if tasks[0].Status != task.StatusFailed {
+		t.Fatalf("status = %s, want %s", tasks[0].Status, task.StatusFailed)
 	}
-	if !strings.Contains(tasks[0].ErrorMsg, "previous error") || !strings.Contains(tasks[0].ErrorMsg, "resume dispatch failed") {
+	if !strings.Contains(tasks[0].ErrorMsg, "previous error") || !strings.Contains(tasks[0].ErrorMsg, "dispatch failed") {
 		t.Fatalf("error_msg = %q, want preserved error plus resume failure", tasks[0].ErrorMsg)
 	}
 }
 
-func TestRunTaskQueuesReadyTaskWithoutSubmitting(t *testing.T) {
+func TestRunTaskMarksReadyTaskPending(t *testing.T) {
 	st := store.NewFileStore(t.TempDir() + "/tasks.json")
 	svc := NewTaskService(st, nil)
 
@@ -381,7 +381,7 @@ func TestRunTaskQueuesReadyTaskWithoutSubmitting(t *testing.T) {
 	}
 	seedTasks(t, st, []task.Task{original})
 
-	queuedTask, err := svc.RunTask(1)
+	pendingTask, err := svc.RunTask(1)
 	if err != nil {
 		t.Fatalf("RunTask() error = %v", err)
 	}
@@ -396,8 +396,8 @@ func TestRunTaskQueuesReadyTaskWithoutSubmitting(t *testing.T) {
 	}
 
 	got := tasks[0]
-	if got.Status != task.StatusQueued {
-		t.Fatalf("status = %s, want %s", got.Status, task.StatusQueued)
+	if got.Status != task.StatusPending {
+		t.Fatalf("status = %s, want %s", got.Status, task.StatusPending)
 	}
 	if got.Attempts != original.Attempts {
 		t.Fatalf("attempts = %d, want %d", got.Attempts, original.Attempts)
@@ -408,7 +408,7 @@ func TestRunTaskQueuesReadyTaskWithoutSubmitting(t *testing.T) {
 	if got.ErrorMsg != "" {
 		t.Fatalf("error_msg = %q, want cleared error", got.ErrorMsg)
 	}
-	if queuedTask.Status != task.StatusQueued {
-		t.Fatalf("returned status = %s, want %s", queuedTask.Status, task.StatusQueued)
+	if pendingTask.Status != task.StatusPending {
+		t.Fatalf("returned status = %s, want %s", pendingTask.Status, task.StatusPending)
 	}
 }

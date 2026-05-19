@@ -73,7 +73,11 @@ func addTask(taskService *service.Service, args []string) error {
 	return nil
 }
 
-func listTasks(taskService *service.Service) error {
+type taskLister interface {
+	ListTasks() ([]task.Task, error)
+}
+
+func listTasks(taskService taskLister) error {
 	tasks, err := taskService.ListTasks()
 	if err != nil {
 		return err
@@ -165,7 +169,11 @@ func deleteTask(taskService *service.Service, args []string) error {
 	return nil
 }
 
-func runTask(taskService *service.Service, args []string) error {
+type taskRunner interface {
+	RunTask(id int) (task.Task, error)
+}
+
+func runTask(taskService taskRunner, args []string) error {
 	id, err := parseID(args)
 	if err != nil {
 		return err
@@ -176,7 +184,7 @@ func runTask(taskService *service.Service, args []string) error {
 		return err
 	}
 
-	fmt.Printf("queued task %d\n", t.ID)
+	fmt.Printf("submitted task %d\n", t.ID)
 	printTask(t)
 	return nil
 }

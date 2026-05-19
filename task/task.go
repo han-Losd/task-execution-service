@@ -3,11 +3,12 @@ package task
 const (
 	DefaultMaxAttempts = 3
 
-	StatusReady   = "ready"
-	StatusQueued  = "queued"
-	StatusRunning = "running"
-	StatusSuccess = "success"
-	StatusFailed  = "failed"
+	StatusReady     = "ready"
+	StatusPending   = "pending"
+	StatusQueued    = "queued"
+	StatusRunning   = "running"
+	StatusSucceeded = "succeeded"
+	StatusFailed    = "failed"
 )
 
 type Task struct {
@@ -23,7 +24,7 @@ type Task struct {
 
 func IsValidStatus(status string) bool {
 	switch status {
-	case StatusReady, StatusQueued, StatusRunning, StatusSuccess, StatusFailed:
+	case StatusReady, StatusPending, StatusQueued, StatusRunning, StatusSucceeded, StatusFailed:
 		return true
 	default:
 		return false
@@ -31,11 +32,11 @@ func IsValidStatus(status string) bool {
 }
 
 func IsActiveStatus(status string) bool {
-	return status == StatusQueued || status == StatusRunning
+	return status == StatusPending || status == StatusQueued || status == StatusRunning
 }
 
 func IsFinishedStatus(status string) bool {
-	return status == StatusSuccess || status == StatusFailed
+	return status == StatusSucceeded || status == StatusFailed
 }
 
 func ApplyRetryDefaults(t *Task) {

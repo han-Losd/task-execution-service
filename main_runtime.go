@@ -8,14 +8,18 @@ import (
 	"path/filepath"
 	"sync"
 	"syscall"
+	"time"
 
 	"todo/runner"
 	"todo/service"
 	"todo/store"
+	"todo/task"
 )
 
 const tasksFilePath = "data/tasks.json"
 const serveLockFilePath = "data/serve.lock"
+const pendingDispatchPollInterval = 300 * time.Millisecond
+const pendingDispatchTimeout = 6 * time.Second
 
 type serveLock struct {
 	path string
@@ -59,8 +63,10 @@ func runServe(parent context.Context) error {
 		eventWG.Wait()
 	}()
 
-	if err := taskService.ResumeQueuedTasks(); err != nil {
-		return fmt.Errorf("resume queued tasks: %w", err)
+	go pollPendingTasks(ctx, taskService)
+
+	if err := taskService.ResumePendingTasks(); err != nil {
+		return fmt.Errorf("resume pending tasks: %w", err)
 	}
 
 	<-ctx.Done()
@@ -112,4 +118,58 @@ func newServeRuntime() (*service.Service, *service.Executor) {
 	executor := service.NewExecutor(1, 10, commandRunner)
 	taskService := service.NewTaskService(fileStore, executor)
 	return taskService, executor
+}
+
+func pollPendingTasks(ctx context.Context, taskService *service.Service) {
+	ticker := time.NewTicker(pendingDispatchPollInterval)
+	defer ticker.Stop()
+
+	pendingSince := make(map[int]time.Time)
+
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+			tasks, err := taskService.ListTasks()
+			if err != nil {
+				fmt.Fprintf(os.Stderr, "pending poll error: %v\n", err)
+				continue
+			}
+
+			now := time.Now()
+			activePending := make(map[int]struct{})
+
+			for _, current := range tasks {
+				if current.Status != task.StatusPending {
+					delete(pendingSince, current.ID)
+					continue
+				}
+
+				activePending[current.ID] = struct{}{}
+				if _, ok := pendingSince[current.ID]; !ok {
+					pendingSince[current.ID] = now
+				}
+
+				if now.Sub(pendingSince[current.ID]) >= pendingDispatchTimeout {
+					if _, err := taskService.FailPendingTask(current.ID, "dispatch timed out waiting for executor queue"); err != nil {
+						fmt.Fprintf(os.Stderr, "pending timeout error: %v\n", err)
+					}
+					delete(pendingSince, current.ID)
+					continue
+				}
+
+				_, _, err := taskService.DispatchPendingTask(current.ID)
+				if err != nil {
+					fmt.Fprintf(os.Stderr, "pending dispatch error: %v\n", err)
+				}
+			}
+
+			for id := range pendingSince {
+				if _, ok := activePending[id]; !ok {
+					delete(pendingSince, id)
+				}
+			}
+		}
+	}
 }

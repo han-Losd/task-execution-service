@@ -3,7 +3,6 @@ package service
 import (
 	"context"
 	"errors"
-	"fmt"
 	"sync"
 	"time"
 
@@ -24,6 +23,13 @@ const (
 )
 
 const defaultTaskTimeout = 30 * time.Second
+
+var (
+	ErrExecutorNotStarted = errors.New("executor not started")
+	ErrExecutorStopping   = errors.New("executor stopping")
+	ErrExecutorStopped    = errors.New("executor stopped")
+	ErrTaskQueueFull      = errors.New("task queue is full")
+)
 
 type Event struct {
 	Type     string
@@ -120,16 +126,18 @@ func (e *Executor) Submit(t task.Task) error {
 
 	switch e.state {
 	case ExecutorCreated:
-		return fmt.Errorf("executor not started")
-	case ExecutorStopping, ExecutorStopped:
-		return fmt.Errorf("executor stopped")
+		return ErrExecutorNotStarted
+	case ExecutorStopping:
+		return ErrExecutorStopping
+	case ExecutorStopped:
+		return ErrExecutorStopped
 	}
 
 	select {
 	case e.taskCh <- t:
 		return nil
 	default:
-		return errors.New("task queue is full")
+		return ErrTaskQueueFull
 	}
 }
 

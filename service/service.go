@@ -1,6 +1,7 @@
 package service
 
 import (
+	"errors"
 	"fmt"
 
 	"todo/store"
@@ -13,6 +14,15 @@ type Service struct {
 }
 
 const recoveredRunningMsg = "recovered from interrupted execution"
+const pendingDispatchTimeoutMsg = "dispatch timed out waiting for executor queue"
+
+type DispatchResult int
+
+const (
+	DispatchQueued DispatchResult = iota
+	DispatchPending
+	DispatchFailed
+)
 
 func NewTaskService(st *store.Store, executor *Executor) *Service {
 	return &Service{
@@ -102,11 +112,11 @@ func (s *Service) RecoverTasks() error {
 		for i := range tasks {
 			task.ApplyRetryDefaults(&tasks[i])
 
-			if tasks[i].Status != task.StatusRunning {
+			if tasks[i].Status != task.StatusQueued && tasks[i].Status != task.StatusRunning {
 				continue
 			}
 
-			tasks[i].Status = task.StatusQueued
+			tasks[i].Status = task.StatusPending
 			if tasks[i].ErrorMsg == "" {
 				tasks[i].ErrorMsg = recoveredRunningMsg
 			} else {
@@ -118,44 +128,20 @@ func (s *Service) RecoverTasks() error {
 	})
 }
 
-func (s *Service) ResumeQueuedTasks() error {
+func (s *Service) ResumePendingTasks() error {
 	tasks, err := s.store.Load()
 	if err != nil {
-		return fmt.Errorf("resume queued tasks: %w", err)
+		return fmt.Errorf("resume pending tasks: %w", err)
 	}
 
 	for _, current := range tasks {
 		task.ApplyRetryDefaults(&current)
-		if current.Status != task.StatusQueued {
+		if current.Status != task.StatusPending {
 			continue
 		}
 
-		if err := s.submitTask(current); err != nil {
-			updateErr := s.store.Update(func(tasks []task.Task) ([]task.Task, error) {
-				for i := range tasks {
-					if tasks[i].ID != current.ID {
-						continue
-					}
-
-					if tasks[i].Status != task.StatusQueued {
-						return nil, fmt.Errorf("resume queued task %d: found status %s", current.ID, tasks[i].Status)
-					}
-
-					if tasks[i].ErrorMsg == "" {
-						tasks[i].ErrorMsg = err.Error()
-					} else {
-						tasks[i].ErrorMsg = fmt.Sprintf("%s; resume dispatch failed: %v", tasks[i].ErrorMsg, err)
-					}
-					return tasks, nil
-				}
-
-				return nil, fmt.Errorf("resume queued task %d: not found", current.ID)
-			})
-			if updateErr != nil {
-				return fmt.Errorf("resume queued task %d: submit failed: %v, update failed: %v", current.ID, err, updateErr)
-			}
-
-			return fmt.Errorf("resume queued task %d: %w", current.ID, err)
+		if _, _, err := s.DispatchPendingTask(current.ID); err != nil {
+			return fmt.Errorf("resume pending task %d: %w", current.ID, err)
 		}
 	}
 
@@ -163,17 +149,69 @@ func (s *Service) ResumeQueuedTasks() error {
 }
 
 func (s *Service) RunTask(id int) (task.Task, error) {
-	queuedTask, _, err := s.prepareTaskDispatch("run", id, s.checkRunTask(id))
+	pendingTask, err := s.prepareTaskRun("run", id, s.checkRunTask(id))
 	if err != nil {
 		return task.Task{}, err
 	}
 
-	return queuedTask, nil
+	return pendingTask, nil
 }
 
-func (s *Service) prepareTaskDispatch(action string, id int, validate func(*task.Task) error) (task.Task, task.Task, error) {
-	var taskToDispatch task.Task
-	var rollbackTask task.Task
+func (s *Service) DispatchPendingTask(id int) (task.Task, DispatchResult, error) {
+	var queuedTask task.Task
+
+	if err := s.store.Update(func(tasks []task.Task) ([]task.Task, error) {
+		for i := range tasks {
+			if tasks[i].ID != id {
+				continue
+			}
+
+			if tasks[i].Command == "" {
+				return nil, fmt.Errorf("dispatch task %d: command is empty", id)
+			}
+
+			task.ApplyRetryDefaults(&tasks[i])
+			if tasks[i].Status != task.StatusPending {
+				return nil, fmt.Errorf("dispatch task %d: unexpected status %s", id, tasks[i].Status)
+			}
+
+			tasks[i].Status = task.StatusQueued
+			queuedTask = tasks[i]
+			return tasks, nil
+		}
+
+		return nil, fmt.Errorf("dispatch task %d: not found", id)
+	}); err != nil {
+		return task.Task{}, DispatchPending, err
+	}
+
+	if err := s.submitTask(queuedTask); err != nil {
+		switch {
+		case errors.Is(err, ErrTaskQueueFull):
+			pendingTask, updateErr := s.moveQueuedTaskAfterDispatch(id, task.StatusPending, "dispatch failed", err)
+			if updateErr != nil {
+				return task.Task{}, DispatchPending, fmt.Errorf("dispatch task %d: submit failed: %v, update failed: %v", id, err, updateErr)
+			}
+			return pendingTask, DispatchPending, nil
+		case errors.Is(err, ErrExecutorNotStarted), errors.Is(err, ErrExecutorStopping), errors.Is(err, ErrExecutorStopped):
+			failedTask, updateErr := s.moveQueuedTaskAfterDispatch(id, task.StatusFailed, "dispatch failed", err)
+			if updateErr != nil {
+				return task.Task{}, DispatchFailed, fmt.Errorf("dispatch task %d: submit failed: %v, update failed: %v", id, err, updateErr)
+			}
+			return failedTask, DispatchFailed, nil
+		default:
+			if _, updateErr := s.moveQueuedTaskAfterDispatch(id, task.StatusPending, "dispatch failed", err); updateErr != nil {
+				return task.Task{}, DispatchPending, fmt.Errorf("dispatch task %d: submit failed: %v, update failed: %v", id, err, updateErr)
+			}
+			return task.Task{}, DispatchPending, fmt.Errorf("dispatch task %d: %w", id, err)
+		}
+	}
+
+	return queuedTask, DispatchQueued, nil
+}
+
+func (s *Service) prepareTaskRun(action string, id int, validate func(*task.Task) error) (task.Task, error) {
+	var pendingTask task.Task
 
 	if err := s.store.Update(func(tasks []task.Task) ([]task.Task, error) {
 		for i := range tasks {
@@ -186,25 +224,24 @@ func (s *Service) prepareTaskDispatch(action string, id int, validate func(*task
 			}
 
 			task.ApplyRetryDefaults(&tasks[i])
-			rollbackTask = tasks[i]
 
 			if err := validate(&tasks[i]); err != nil {
 				return nil, err
 			}
 
-			tasks[i].Status = task.StatusQueued
+			tasks[i].Status = task.StatusPending
 			tasks[i].Output = ""
 			tasks[i].ErrorMsg = ""
-			taskToDispatch = tasks[i]
+			pendingTask = tasks[i]
 			return tasks, nil
 		}
 
 		return nil, fmt.Errorf("%s task %d: not found", action, id)
 	}); err != nil {
-		return task.Task{}, task.Task{}, err
+		return task.Task{}, err
 	}
 
-	return taskToDispatch, rollbackTask, nil
+	return pendingTask, nil
 }
 
 func (s *Service) checkRunTask(id int) func(*task.Task) error {
@@ -213,11 +250,13 @@ func (s *Service) checkRunTask(id int) func(*task.Task) error {
 		case task.StatusReady:
 			t.Attempts = 0
 			return nil
+		case task.StatusPending:
+			return fmt.Errorf("run task %d: already pending", id)
 		case task.StatusQueued:
 			return fmt.Errorf("run task %d: already queued", id)
 		case task.StatusRunning:
 			return fmt.Errorf("run task %d: already running", id)
-		case task.StatusSuccess:
+		case task.StatusSucceeded:
 			return fmt.Errorf("run task %d: already finished", id)
 		case task.StatusFailed:
 			return fmt.Errorf("run task %d: failed task is terminal, reset it to ready before rerun", id)
@@ -227,53 +266,75 @@ func (s *Service) checkRunTask(id int) func(*task.Task) error {
 	}
 }
 
-func (s *Service) dispatchTask(taskToDispatch task.Task, rollbackTask task.Task) (task.Task, error) {
-	if taskToDispatch.ID == 0 {
-		return task.Task{}, fmt.Errorf("dispatch task: empty task")
-	}
-
-	if taskToDispatch.Status != task.StatusQueued {
-		return task.Task{}, fmt.Errorf("dispatch task %d: status %s cannot dispatch", taskToDispatch.ID, taskToDispatch.Status)
-	}
-
-	if err := s.submitTask(taskToDispatch); err != nil {
-		rollbackErr := s.store.Update(func(tasks []task.Task) ([]task.Task, error) {
-			for i := range tasks {
-				if tasks[i].ID != taskToDispatch.ID {
-					continue
-				}
-
-				if tasks[i].Status != task.StatusQueued {
-					return nil, fmt.Errorf("dispatch task %d: cannot rollback task in status %s", taskToDispatch.ID, tasks[i].Status)
-				}
-
-				tasks[i] = rollbackTask
-				if tasks[i].ErrorMsg == "" {
-					tasks[i].ErrorMsg = err.Error()
-				} else {
-					tasks[i].ErrorMsg = fmt.Sprintf("%s; dispatch failed: %v", tasks[i].ErrorMsg, err)
-				}
-				return tasks, nil
-			}
-
-			return nil, fmt.Errorf("dispatch task %d: rollback target not found", taskToDispatch.ID)
-		})
-		if rollbackErr != nil {
-			return task.Task{}, fmt.Errorf("dispatch task %d: submit failed: %v, rollback failed: %v", taskToDispatch.ID, err, rollbackErr)
-		}
-
-		return task.Task{}, fmt.Errorf("dispatch task %d: %w", taskToDispatch.ID, err)
-	}
-
-	return taskToDispatch, nil
-}
-
 func (s *Service) submitTask(taskToDispatch task.Task) error {
 	if s.executor == nil {
-		return fmt.Errorf("executor not configured")
+		return ErrExecutorNotStarted
 	}
 
 	return s.executor.Submit(taskToDispatch)
+}
+
+func (s *Service) moveQueuedTaskAfterDispatch(id int, targetStatus string, action string, dispatchErr error) (task.Task, error) {
+	var updatedTask task.Task
+
+	if err := s.store.Update(func(tasks []task.Task) ([]task.Task, error) {
+		for i := range tasks {
+			if tasks[i].ID != id {
+				continue
+			}
+
+			if tasks[i].Status != task.StatusQueued {
+				return nil, fmt.Errorf("%s task %d: found status %s", action, id, tasks[i].Status)
+			}
+
+			tasks[i].Status = targetStatus
+			if tasks[i].ErrorMsg == "" {
+				tasks[i].ErrorMsg = dispatchErr.Error()
+			} else {
+				tasks[i].ErrorMsg = fmt.Sprintf("%s; %s: %v", tasks[i].ErrorMsg, action, dispatchErr)
+			}
+			updatedTask = tasks[i]
+			return tasks, nil
+		}
+
+		return nil, fmt.Errorf("%s task %d: not found", action, id)
+	}); err != nil {
+		return task.Task{}, err
+	}
+
+	return updatedTask, nil
+}
+
+func (s *Service) FailPendingTask(id int, reason string) (task.Task, error) {
+	var failedTask task.Task
+
+	if err := s.store.Update(func(tasks []task.Task) ([]task.Task, error) {
+		for i := range tasks {
+			if tasks[i].ID != id {
+				continue
+			}
+
+			if tasks[i].Status != task.StatusPending {
+				failedTask = tasks[i]
+				return tasks, nil
+			}
+
+			tasks[i].Status = task.StatusFailed
+			if tasks[i].ErrorMsg == "" {
+				tasks[i].ErrorMsg = reason
+			} else {
+				tasks[i].ErrorMsg = fmt.Sprintf("%s; %s", tasks[i].ErrorMsg, reason)
+			}
+			failedTask = tasks[i]
+			return tasks, nil
+		}
+
+		return nil, fmt.Errorf("fail pending task %d: not found", id)
+	}); err != nil {
+		return task.Task{}, err
+	}
+
+	return failedTask, nil
 }
 
 func (s *Service) HandleEvent(event Event) error {
@@ -309,7 +370,7 @@ func (s *Service) HandleStart(event Event) error {
 }
 
 func (s *Service) HandleResult(event Event) error {
-	var taskToDispatch task.Task
+	var taskToDispatchID int
 	err := s.store.Update(func(tasks []task.Task) ([]task.Task, error) {
 		for i := range tasks {
 			if tasks[i].ID != event.TaskID {
@@ -325,13 +386,13 @@ func (s *Service) HandleResult(event Event) error {
 			tasks[i].ErrorMsg = event.ErrorMsg
 			if event.ErrorMsg != "" {
 				if tasks[i].Attempts < tasks[i].MaxAttempts {
-					tasks[i].Status = task.StatusQueued
-					taskToDispatch = tasks[i]
+					tasks[i].Status = task.StatusPending
+					taskToDispatchID = tasks[i].ID
 				} else {
 					tasks[i].Status = task.StatusFailed
 				}
 			} else {
-				tasks[i].Status = task.StatusSuccess
+				tasks[i].Status = task.StatusSucceeded
 			}
 
 			return tasks, nil
@@ -343,34 +404,12 @@ func (s *Service) HandleResult(event Event) error {
 		return err
 	}
 
-	if taskToDispatch.ID == 0 {
+	if taskToDispatchID == 0 {
 		return nil
 	}
 
-	if err := s.submitTask(taskToDispatch); err != nil {
-		return s.store.Update(func(tasks []task.Task) ([]task.Task, error) {
-			for i := range tasks {
-				if tasks[i].ID != taskToDispatch.ID {
-					continue
-				}
-
-				if tasks[i].Status != task.StatusQueued {
-					return nil, fmt.Errorf("handle result task %d: requeue dispatch found status %s", taskToDispatch.ID, tasks[i].Status)
-				}
-
-				if tasks[i].ErrorMsg == "" {
-					tasks[i].ErrorMsg = err.Error()
-				} else {
-					tasks[i].ErrorMsg = fmt.Sprintf("%s; requeue dispatch failed: %v", tasks[i].ErrorMsg, err)
-				}
-				return tasks, nil
-			}
-
-			return nil, fmt.Errorf("handle result task %d: requeue dispatch target not found", taskToDispatch.ID)
-		})
-	}
-
-	return nil
+	_, _, err = s.DispatchPendingTask(taskToDispatchID)
+	return err
 }
 
 func (s *Service) UpdateTask(id int, title, statusText, command string) (task.Task, error) {
