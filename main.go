@@ -4,65 +4,28 @@ import (
 	"context"
 	"fmt"
 	"os"
-	"os/signal"
 	"strconv"
 	"strings"
-	"sync"
-	"syscall"
 
-	"todo/runner"
 	"todo/service"
-	"todo/store"
 	"todo/task"
 )
 
 func main() {
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
-	defer stop()
-
-	fileStore := store.NewFileStore("data/tasks.json")
-	commandRunner := runner.NewShellRunner()
-	executor := service.NewExecutor(1, 10, commandRunner)
-	taskService := service.NewTaskService(fileStore, executor)
-
-	if err := taskService.RecoverTasks(); err != nil {
-		fmt.Fprintf(os.Stderr, "error: recover tasks: %v\n", err)
-		os.Exit(1)
-	}
-
-	executor.Start(ctx)
-
-	var eventWG sync.WaitGroup
-	eventWG.Add(1)
-	go func() {
-		defer eventWG.Done()
-		for event := range executor.Events() {
-			if err := taskService.HandleEvent(event); err != nil {
-				fmt.Fprintf(os.Stderr, "handle event error: %v\n", err)
-			}
-		}
-	}()
-	defer func() {
-		executor.Stop()
-		eventWG.Wait()
-	}()
-
-	if err := taskService.ResumeQueuedTasks(); err != nil {
-		fmt.Fprintf(os.Stderr, "error: resume queued tasks: %v\n", err)
-		os.Exit(1)
-	}
-
 	if len(os.Args) == 1 {
 		usage()
 		return
 	}
 
+	taskService := newCLIService()
 	command := os.Args[1]
 	args := os.Args[2:]
 
 	var err error
 
 	switch command {
+	case "serve":
+		err = runServe(context.Background())
 	case "add":
 		err = addTask(taskService, args)
 	case "list":
@@ -233,6 +196,7 @@ func parseID(args []string) (int, error) {
 
 func usage() {
 	fmt.Println("Usage:")
+	fmt.Println("  go run . serve")
 	fmt.Println("  go run . list")
 	fmt.Println("  go run . add <title> <command>")
 	fmt.Println("  go run . get <task id>")

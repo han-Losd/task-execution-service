@@ -130,7 +130,7 @@ func (s *Service) ResumeQueuedTasks() error {
 			continue
 		}
 
-		if err := s.executor.Submit(current); err != nil {
+		if err := s.submitTask(current); err != nil {
 			updateErr := s.store.Update(func(tasks []task.Task) ([]task.Task, error) {
 				for i := range tasks {
 					if tasks[i].ID != current.ID {
@@ -163,12 +163,12 @@ func (s *Service) ResumeQueuedTasks() error {
 }
 
 func (s *Service) RunTask(id int) (task.Task, error) {
-	taskToDispatch, rollbackTask, err := s.prepareTaskDispatch("run", id, s.checkRunTask(id))
+	queuedTask, _, err := s.prepareTaskDispatch("run", id, s.checkRunTask(id))
 	if err != nil {
 		return task.Task{}, err
 	}
 
-	return s.dispatchTask(taskToDispatch, rollbackTask)
+	return queuedTask, nil
 }
 
 func (s *Service) prepareTaskDispatch(action string, id int, validate func(*task.Task) error) (task.Task, task.Task, error) {
@@ -236,7 +236,7 @@ func (s *Service) dispatchTask(taskToDispatch task.Task, rollbackTask task.Task)
 		return task.Task{}, fmt.Errorf("dispatch task %d: status %s cannot dispatch", taskToDispatch.ID, taskToDispatch.Status)
 	}
 
-	if err := s.executor.Submit(taskToDispatch); err != nil {
+	if err := s.submitTask(taskToDispatch); err != nil {
 		rollbackErr := s.store.Update(func(tasks []task.Task) ([]task.Task, error) {
 			for i := range tasks {
 				if tasks[i].ID != taskToDispatch.ID {
@@ -266,6 +266,14 @@ func (s *Service) dispatchTask(taskToDispatch task.Task, rollbackTask task.Task)
 	}
 
 	return taskToDispatch, nil
+}
+
+func (s *Service) submitTask(taskToDispatch task.Task) error {
+	if s.executor == nil {
+		return fmt.Errorf("executor not configured")
+	}
+
+	return s.executor.Submit(taskToDispatch)
 }
 
 func (s *Service) HandleEvent(event Event) error {
@@ -339,7 +347,7 @@ func (s *Service) HandleResult(event Event) error {
 		return nil
 	}
 
-	if err := s.executor.Submit(taskToDispatch); err != nil {
+	if err := s.submitTask(taskToDispatch); err != nil {
 		return s.store.Update(func(tasks []task.Task) ([]task.Task, error) {
 			for i := range tasks {
 				if tasks[i].ID != taskToDispatch.ID {

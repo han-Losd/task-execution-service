@@ -21,3 +21,13 @@ The next iteration starts to add `run`:
 - requeue dispatch failures leave the task in `queued` for later recovery
 
 Later iterations can add batch task submission, configurable worker concurrency, scheduling, worker coordination, and shutdown handling.
+
+The current iteration starts to separate runtime ownership from CLI commands:
+
+- `todo serve` becomes the explicit long-running runtime entrypoint
+- recovery, event processing, and graceful shutdown move under `serve`
+- `run` now persists a task into `queued` first, instead of requiring same-process executor submission
+- `queued` now represents a persisted pending-execution state, rather than immediate same-process dispatch
+- store writes now use atomic temp-file replacement
+- `serve` now uses a local lock file to prevent multiple runtime instances
+- queued execution is still local to the serve process; network transport and client/server separation are not implemented yet

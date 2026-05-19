@@ -2,6 +2,7 @@ package store
 
 import (
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"sync"
@@ -72,7 +73,48 @@ func (s *Store) writeUnlocked(tasks []task.Task) error {
 		return err
 	}
 
-	return os.WriteFile(s.path, data, 0644)
+	dir := filepath.Dir(s.path)
+	tempFile, err := os.CreateTemp(dir, filepath.Base(s.path)+".tmp-*")
+	if err != nil {
+		return err
+	}
+
+	tempPath := tempFile.Name()
+	cleanup := func() {
+		_ = os.Remove(tempPath)
+	}
+
+	if _, err := tempFile.Write(data); err != nil {
+		_ = tempFile.Close()
+		cleanup()
+		return err
+	}
+
+	if err := tempFile.Sync(); err != nil {
+		_ = tempFile.Close()
+		cleanup()
+		return err
+	}
+
+	if err := tempFile.Close(); err != nil {
+		cleanup()
+		return err
+	}
+
+	if err := os.Rename(tempPath, s.path); err != nil {
+		cleanup()
+		return err
+	}
+
+	if dirHandle, err := os.Open(dir); err == nil {
+		if syncErr := dirHandle.Sync(); syncErr != nil {
+			_ = dirHandle.Close()
+			return fmt.Errorf("sync store dir: %w", syncErr)
+		}
+		_ = dirHandle.Close()
+	}
+
+	return nil
 }
 
 func (s *Store) ensure() error {
