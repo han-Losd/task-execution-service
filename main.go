@@ -7,7 +7,7 @@ import (
 	"strconv"
 	"strings"
 
-	"todo/service"
+	"todo/client"
 	"todo/task"
 )
 
@@ -17,7 +17,7 @@ func main() {
 		return
 	}
 
-	taskService := newCLIService()
+	apiClient := newAPIClient()
 	command := os.Args[1]
 	args := os.Args[2:]
 
@@ -27,17 +27,17 @@ func main() {
 	case "serve":
 		err = runServe(context.Background())
 	case "add":
-		err = addTask(taskService, args)
+		err = addTask(apiClient, args)
 	case "list":
-		err = listTasks(taskService)
+		err = listTasks(apiClient)
 	case "get":
-		err = getTask(taskService, args)
+		err = getTask(apiClient, args)
 	case "update":
-		err = updateTask(taskService, args)
+		err = updateTask(apiClient, args)
 	case "delete":
-		err = deleteTask(taskService, args)
+		err = deleteTask(apiClient, args)
 	case "run":
-		err = runTask(taskService, args)
+		err = runTask(apiClient, args)
 	case "help":
 		usage()
 		return
@@ -52,7 +52,7 @@ func main() {
 	}
 }
 
-func addTask(taskService *service.Service, args []string) error {
+func addTask(apiClient *client.Client, args []string) error {
 	if len(args) < 1 {
 		return fmt.Errorf("add command requires a title")
 	}
@@ -63,7 +63,7 @@ func addTask(taskService *service.Service, args []string) error {
 		command = strings.TrimSpace(strings.Join(args[1:], " "))
 	}
 
-	t, err := taskService.AddTask(title, command)
+	t, err := apiClient.AddTask(title, command)
 	if err != nil {
 		return err
 	}
@@ -73,12 +73,8 @@ func addTask(taskService *service.Service, args []string) error {
 	return nil
 }
 
-type taskLister interface {
-	ListTasks() ([]task.Task, error)
-}
-
-func listTasks(taskService taskLister) error {
-	tasks, err := taskService.ListTasks()
+func listTasks(apiClient *client.Client) error {
+	tasks, err := apiClient.ListTasks()
 	if err != nil {
 		return err
 	}
@@ -95,13 +91,13 @@ func listTasks(taskService taskLister) error {
 	return nil
 }
 
-func getTask(taskService *service.Service, args []string) error {
+func getTask(apiClient *client.Client, args []string) error {
 	id, err := parseID(args)
 	if err != nil {
 		return err
 	}
 
-	t, err := taskService.GetTask(id)
+	t, err := apiClient.GetTask(id)
 	if err != nil {
 		return err
 	}
@@ -110,7 +106,7 @@ func getTask(taskService *service.Service, args []string) error {
 	return nil
 }
 
-func updateTask(taskService *service.Service, args []string) error {
+func updateTask(apiClient *client.Client, args []string) error {
 	if len(args) < 2 {
 		return fmt.Errorf("update command requires a task id and at least one update field")
 	}
@@ -145,7 +141,7 @@ func updateTask(taskService *service.Service, args []string) error {
 		}
 	}
 
-	t, err := taskService.UpdateTask(id, title, status, command)
+	t, err := apiClient.UpdateTask(id, title, status, command)
 	if err != nil {
 		return err
 	}
@@ -155,13 +151,13 @@ func updateTask(taskService *service.Service, args []string) error {
 	return nil
 }
 
-func deleteTask(taskService *service.Service, args []string) error {
+func deleteTask(apiClient *client.Client, args []string) error {
 	id, err := parseID(args)
 	if err != nil {
 		return err
 	}
 
-	if err := taskService.DeleteTask(id); err != nil {
+	if err := apiClient.DeleteTask(id); err != nil {
 		return err
 	}
 
@@ -169,17 +165,13 @@ func deleteTask(taskService *service.Service, args []string) error {
 	return nil
 }
 
-type taskRunner interface {
-	RunTask(id int) (task.Task, error)
-}
-
-func runTask(taskService taskRunner, args []string) error {
+func runTask(apiClient *client.Client, args []string) error {
 	id, err := parseID(args)
 	if err != nil {
 		return err
 	}
 
-	t, err := taskService.RunTask(id)
+	t, err := apiClient.RunTask(id)
 	if err != nil {
 		return err
 	}
@@ -212,6 +204,10 @@ func usage() {
 	fmt.Println("  go run . update <task id> ready [command]")
 	fmt.Println("  go run . delete <task id>")
 	fmt.Println("  go run . run <task id>")
+}
+
+func newAPIClient() *client.Client {
+	return client.New(controlBaseURL())
 }
 
 func printTask(current task.Task) {

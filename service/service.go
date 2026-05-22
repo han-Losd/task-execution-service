@@ -33,7 +33,7 @@ func NewTaskService(st *store.Store, executor *Executor) *Service {
 
 func (s *Service) AddTask(title, command string) (task.Task, error) {
 	if title == "" {
-		return task.Task{}, fmt.Errorf("add task: title is required")
+		return task.Task{}, errorf(ErrInvalidArgument, "add task: title is required")
 	}
 
 	var newTask task.Task
@@ -80,7 +80,7 @@ func (s *Service) GetTask(id int) (task.Task, error) {
 		}
 	}
 
-	return task.Task{}, fmt.Errorf("get task %d: not found", id)
+	return task.Task{}, errorf(ErrNotFound, fmt.Sprintf("get task %d: not found", id))
 }
 
 func (s *Service) DeleteTask(id int) error {
@@ -93,13 +93,13 @@ func (s *Service) DeleteTask(id int) error {
 			t := tasks[i]
 			task.ApplyRetryDefaults(&t)
 			if task.IsActiveStatus(t.Status) {
-				return nil, fmt.Errorf("delete task %d: cannot delete active task in status %s", id, t.Status)
+				return nil, errorf(ErrConflict, fmt.Sprintf("delete task %d: cannot delete active task in status %s", id, t.Status))
 			}
 
 			return append(tasks[:i], tasks[i+1:]...), nil
 		}
 
-		return nil, fmt.Errorf("delete task %d: not found", id)
+		return nil, errorf(ErrNotFound, fmt.Sprintf("delete task %d: not found", id))
 	}); err != nil {
 		return err
 	}
@@ -167,12 +167,12 @@ func (s *Service) DispatchPendingTask(id int) (task.Task, DispatchResult, error)
 			}
 
 			if tasks[i].Command == "" {
-				return nil, fmt.Errorf("dispatch task %d: command is empty", id)
+				return nil, errorf(ErrConflict, fmt.Sprintf("dispatch task %d: command is empty", id))
 			}
 
 			task.ApplyRetryDefaults(&tasks[i])
 			if tasks[i].Status != task.StatusPending {
-				return nil, fmt.Errorf("dispatch task %d: unexpected status %s", id, tasks[i].Status)
+				return nil, errorf(ErrConflict, fmt.Sprintf("dispatch task %d: unexpected status %s", id, tasks[i].Status))
 			}
 
 			tasks[i].Status = task.StatusQueued
@@ -180,7 +180,7 @@ func (s *Service) DispatchPendingTask(id int) (task.Task, DispatchResult, error)
 			return tasks, nil
 		}
 
-		return nil, fmt.Errorf("dispatch task %d: not found", id)
+		return nil, errorf(ErrNotFound, fmt.Sprintf("dispatch task %d: not found", id))
 	}); err != nil {
 		return task.Task{}, DispatchPending, err
 	}
@@ -220,7 +220,7 @@ func (s *Service) prepareTaskRun(action string, id int, validate func(*task.Task
 			}
 
 			if tasks[i].Command == "" {
-				return nil, fmt.Errorf("%s task %d: command is empty", action, id)
+				return nil, errorf(ErrConflict, fmt.Sprintf("%s task %d: command is empty", action, id))
 			}
 
 			task.ApplyRetryDefaults(&tasks[i])
@@ -236,7 +236,7 @@ func (s *Service) prepareTaskRun(action string, id int, validate func(*task.Task
 			return tasks, nil
 		}
 
-		return nil, fmt.Errorf("%s task %d: not found", action, id)
+		return nil, errorf(ErrNotFound, fmt.Sprintf("%s task %d: not found", action, id))
 	}); err != nil {
 		return task.Task{}, err
 	}
@@ -251,17 +251,17 @@ func (s *Service) checkRunTask(id int) func(*task.Task) error {
 			t.Attempts = 0
 			return nil
 		case task.StatusPending:
-			return fmt.Errorf("run task %d: already pending", id)
+			return errorf(ErrConflict, fmt.Sprintf("run task %d: already pending", id))
 		case task.StatusQueued:
-			return fmt.Errorf("run task %d: already queued", id)
+			return errorf(ErrConflict, fmt.Sprintf("run task %d: already queued", id))
 		case task.StatusRunning:
-			return fmt.Errorf("run task %d: already running", id)
+			return errorf(ErrConflict, fmt.Sprintf("run task %d: already running", id))
 		case task.StatusSucceeded:
-			return fmt.Errorf("run task %d: already finished", id)
+			return errorf(ErrConflict, fmt.Sprintf("run task %d: already finished", id))
 		case task.StatusFailed:
-			return fmt.Errorf("run task %d: failed task is terminal, reset it to ready before rerun", id)
+			return errorf(ErrConflict, fmt.Sprintf("run task %d: failed task is terminal, reset it to ready before rerun", id))
 		default:
-			return fmt.Errorf("run task %d: unknown status %s", id, t.Status)
+			return errorf(ErrConflict, fmt.Sprintf("run task %d: unknown status %s", id, t.Status))
 		}
 	}
 }
@@ -284,7 +284,7 @@ func (s *Service) moveQueuedTaskAfterDispatch(id int, targetStatus string, actio
 			}
 
 			if tasks[i].Status != task.StatusQueued {
-				return nil, fmt.Errorf("%s task %d: found status %s", action, id, tasks[i].Status)
+				return nil, errorf(ErrConflict, fmt.Sprintf("%s task %d: found status %s", action, id, tasks[i].Status))
 			}
 
 			tasks[i].Status = targetStatus
@@ -297,7 +297,7 @@ func (s *Service) moveQueuedTaskAfterDispatch(id int, targetStatus string, actio
 			return tasks, nil
 		}
 
-		return nil, fmt.Errorf("%s task %d: not found", action, id)
+		return nil, errorf(ErrNotFound, fmt.Sprintf("%s task %d: not found", action, id))
 	}); err != nil {
 		return task.Task{}, err
 	}
@@ -329,7 +329,7 @@ func (s *Service) FailPendingTask(id int, reason string) (task.Task, error) {
 			return tasks, nil
 		}
 
-		return nil, fmt.Errorf("fail pending task %d: not found", id)
+		return nil, errorf(ErrNotFound, fmt.Sprintf("fail pending task %d: not found", id))
 	}); err != nil {
 		return task.Task{}, err
 	}
@@ -429,11 +429,11 @@ func (s *Service) UpdateTask(id int, title, statusText, command string) (task.Ta
 
 			if statusText != "" {
 				if statusText != task.StatusReady {
-					return nil, fmt.Errorf("update task %d: status %q cannot be set manually", id, statusText)
+					return nil, errorf(ErrInvalidArgument, fmt.Sprintf("update task %d: status %q cannot be set manually", id, statusText))
 				}
 
 				if task.IsActiveStatus(t.Status) {
-					return nil, fmt.Errorf("update task %d: cannot reset active task in status %s", id, t.Status)
+					return nil, errorf(ErrConflict, fmt.Sprintf("update task %d: cannot reset active task in status %s", id, t.Status))
 				}
 
 				t.Status = task.StatusReady
@@ -444,7 +444,7 @@ func (s *Service) UpdateTask(id int, title, statusText, command string) (task.Ta
 
 			if command != "" {
 				if task.IsActiveStatus(t.Status) {
-					return nil, fmt.Errorf("update task %d: cannot change command while task is %s", id, t.Status)
+					return nil, errorf(ErrConflict, fmt.Sprintf("update task %d: cannot change command while task is %s", id, t.Status))
 				}
 
 				if t.Command != command {
@@ -464,7 +464,7 @@ func (s *Service) UpdateTask(id int, title, statusText, command string) (task.Ta
 			return tasks, nil
 		}
 
-		return nil, fmt.Errorf("update task %d: not found", id)
+		return nil, errorf(ErrNotFound, fmt.Sprintf("update task %d: not found", id))
 	}); err != nil {
 		return task.Task{}, err
 	}

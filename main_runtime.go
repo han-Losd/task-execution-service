@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"fmt"
+	"net/http"
 	"os"
 	"os/signal"
 	"path/filepath"
@@ -10,7 +11,9 @@ import (
 	"syscall"
 	"time"
 
+	"todo/app"
 	"todo/runner"
+	"todo/server"
 	"todo/service"
 	"todo/store"
 	"todo/task"
@@ -18,6 +21,7 @@ import (
 
 const tasksFilePath = "data/tasks.json"
 const serveLockFilePath = "data/serve.lock"
+const defaultServerAddr = "127.0.0.1:8080"
 const pendingDispatchPollInterval = 300 * time.Millisecond
 const pendingDispatchTimeout = 6 * time.Second
 
@@ -25,8 +29,16 @@ type serveLock struct {
 	path string
 }
 
-func newCLIService() *service.Service {
-	return service.NewTaskService(store.NewFileStore(tasksFilePath), nil)
+func controlListenAddr() string {
+	if addr := os.Getenv("TODO_SERVER_ADDR"); addr != "" {
+		return addr
+	}
+
+	return defaultServerAddr
+}
+
+func controlBaseURL() string {
+	return "http://" + controlListenAddr()
 }
 
 func runServe(parent context.Context) error {
@@ -40,12 +52,25 @@ func runServe(parent context.Context) error {
 	defer lock.Release()
 
 	taskService, executor := newServeRuntime()
+	apiApp := app.New(taskService)
+	httpServer := &http.Server{
+		Addr:    controlListenAddr(),
+		Handler: server.New(apiApp),
+	}
+	defer func() {
+		shutdownCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		if err := httpServer.Shutdown(shutdownCtx); err != nil && err != http.ErrServerClosed {
+			fmt.Fprintf(os.Stderr, "http shutdown error: %v\n", err)
+		}
+	}()
 
 	if err := taskService.RecoverTasks(); err != nil {
 		return fmt.Errorf("recover tasks: %w", err)
 	}
 
 	executor.Start(ctx)
+	defer executor.Stop()
 
 	var eventWG sync.WaitGroup
 	eventWG.Add(1)
@@ -57,10 +82,13 @@ func runServe(parent context.Context) error {
 			}
 		}
 	}()
+	defer eventWG.Wait()
 
-	defer func() {
-		executor.Stop()
-		eventWG.Wait()
+	serverErrCh := make(chan error, 1)
+	go func() {
+		if err := httpServer.ListenAndServe(); err != nil && err != http.ErrServerClosed {
+			serverErrCh <- err
+		}
 	}()
 
 	go pollPendingTasks(ctx, taskService)
@@ -69,8 +97,12 @@ func runServe(parent context.Context) error {
 		return fmt.Errorf("resume pending tasks: %w", err)
 	}
 
-	<-ctx.Done()
-	return nil
+	select {
+	case <-ctx.Done():
+		return nil
+	case err := <-serverErrCh:
+		return fmt.Errorf("serve http: %w", err)
+	}
 }
 
 func acquireServeLock(path string) (*serveLock, error) {

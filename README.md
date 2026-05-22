@@ -3,7 +3,8 @@
 A small CLI for managing todo tasks.
 
 This version introduces an explicit long-running `serve` mode and starts separating
-command-line entrypoints from runtime ownership.
+command-line entrypoints from runtime ownership. It now also includes a minimal
+HTTP control plane for listing tasks and submitting runs.
 
 ## Commands
 
@@ -22,7 +23,10 @@ todo run <task-id>
 - `update <task-id> ... ready` resets a non-active task back to `ready`
 - active tasks in `pending`, `queued`, or `running` cannot be deleted or edited
 - `failed` is terminal; rerun requires explicitly resetting the task to `ready`
-- `serve` starts the long-running executor/runtime and resumes pending work
+- `serve` starts the long-running executor/runtime, resumes pending work, and
+  serves HTTP on `127.0.0.1:8080` by default
+- `list` and `run` now call that HTTP control plane; the other CLI commands still
+  operate locally against the file store
 
 ## Data
 
@@ -30,6 +34,9 @@ Tasks are stored in `data/tasks.json`.
 
 `todo serve` also creates `data/serve.lock` to prevent multiple local runtime
 instances from starting at the same time.
+
+Set `TODO_SERVER_ADDR` to change the listen address for both `serve` and the
+HTTP client used by `list` and `run`.
 
 ## Status
 
@@ -59,7 +66,7 @@ Status meaning in the current model:
 - `serve` resumes persisted pending work into its local executor when it starts
 - `run` now persists a task as `pending`; the long-running `serve` process is responsible for dispatching and execution
 - store writes use atomic temp-file replacement to reduce the risk of corrupting `tasks.json`
-- this version now has a local long-running `serve` mode, but it does not yet include a network/client-server control plane
+- this version now has a local long-running `serve` mode and a minimal network/client-server control plane for `list` and `run`
 
 ## What Changed In This Iteration
 
@@ -69,3 +76,4 @@ Status meaning in the current model:
 - kept retry and resume behavior under the runtime-owned executor flow
 - hardened file persistence with atomic store writes
 - added local single-instance protection for `serve`
+- reintroduced thin `app`, `server`, and `client` packages for `GET /tasks` and `POST /tasks/{id}/run`
