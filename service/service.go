@@ -11,10 +11,11 @@ import (
 type Service struct {
 	store    *store.Store
 	executor *Executor
+
+	pendingDispatchNotifier func(int)
 }
 
 const recoveredRunningMsg = "recovered from interrupted execution"
-const pendingDispatchTimeoutMsg = "dispatch timed out waiting for executor queue"
 
 type DispatchResult int
 
@@ -29,6 +30,31 @@ func NewTaskService(st *store.Store, executor *Executor) *Service {
 		store:    st,
 		executor: executor,
 	}
+}
+
+func (s *Service) SetPendingDispatchNotifier(notify func(int)) {
+	s.pendingDispatchNotifier = notify
+}
+
+func (s *Service) checkExecutorAvailableForSubmit(id int) error {
+	if s.pendingDispatchNotifier == nil {
+		return nil
+	}
+
+	if err := s.executor.DispatchAvailability(); err != nil {
+		switch {
+		case errors.Is(err, ErrExecutorNotStarted):
+			return errorf(ErrUnavailable, fmt.Sprintf("submit task %d: executor not started", id))
+		case errors.Is(err, ErrExecutorStopping):
+			return errorf(ErrUnavailable, fmt.Sprintf("submit task %d: executor stopping", id))
+		case errors.Is(err, ErrExecutorStopped):
+			return errorf(ErrUnavailable, fmt.Sprintf("submit task %d: executor stopped", id))
+		default:
+			return fmt.Errorf("submit task %d: %w", id, err)
+		}
+	}
+
+	return nil
 }
 
 func (s *Service) AddTask(title, command string) (task.Task, error) {
@@ -107,6 +133,8 @@ func (s *Service) DeleteTask(id int) error {
 	return nil
 }
 
+// RecoverTasks 会把上次中断时停在 queued/running 的任务改回 pending，
+// 由当前 runtime 决定是否在重启后重新派发。
 func (s *Service) RecoverTasks() error {
 	return s.store.Update(func(tasks []task.Task) ([]task.Task, error) {
 		for i := range tasks {
@@ -128,6 +156,8 @@ func (s *Service) RecoverTasks() error {
 	})
 }
 
+// ResumePendingTasks 会重新尝试派发那些在当前 runtime 可用前
+// 就已经处于 pending 的任务。
 func (s *Service) ResumePendingTasks() error {
 	tasks, err := s.store.Load()
 	if err != nil {
@@ -140,6 +170,11 @@ func (s *Service) ResumePendingTasks() error {
 			continue
 		}
 
+		if s.pendingDispatchNotifier != nil {
+			s.pendingDispatchNotifier(current.ID)
+			continue
+		}
+
 		if _, _, err := s.DispatchPendingTask(current.ID); err != nil {
 			return fmt.Errorf("resume pending task %d: %w", current.ID, err)
 		}
@@ -148,15 +183,29 @@ func (s *Service) ResumePendingTasks() error {
 	return nil
 }
 
-func (s *Service) RunTask(id int) (task.Task, error) {
-	pendingTask, err := s.prepareTaskRun("run", id, s.checkRunTask(id))
+// SubmitTask 用来接受一次执行请求。
+// 在 runtime 模式下，它会先确认 executor 至少还能接单；
+// 请求被接受后，任务进入 pending，具体何时真正派发由 runtime dispatcher 决定。
+func (s *Service) SubmitTask(id int) (task.Task, error) {
+	if err := s.checkExecutorAvailableForSubmit(id); err != nil {
+		return task.Task{}, err
+	}
+
+	pendingTask, err := s.prepareTaskRun("submit", id, s.checkSubmitTask(id))
 	if err != nil {
 		return task.Task{}, err
+	}
+
+	if s.pendingDispatchNotifier != nil {
+		s.pendingDispatchNotifier(id)
 	}
 
 	return pendingTask, nil
 }
 
+// DispatchPendingTask 尝试把一个 pending 任务交给 executor。
+// 成功时任务会进入 queued；如果当前不能派发，任务会根据 executor 状态
+// 保持 pending 或直接变成 failed。
 func (s *Service) DispatchPendingTask(id int) (task.Task, DispatchResult, error) {
 	var queuedTask task.Task
 
@@ -244,24 +293,24 @@ func (s *Service) prepareTaskRun(action string, id int, validate func(*task.Task
 	return pendingTask, nil
 }
 
-func (s *Service) checkRunTask(id int) func(*task.Task) error {
+func (s *Service) checkSubmitTask(id int) func(*task.Task) error {
 	return func(t *task.Task) error {
 		switch t.Status {
 		case task.StatusReady:
 			t.Attempts = 0
 			return nil
 		case task.StatusPending:
-			return errorf(ErrConflict, fmt.Sprintf("run task %d: already pending", id))
+			return errorf(ErrConflict, fmt.Sprintf("submit task %d: already pending", id))
 		case task.StatusQueued:
-			return errorf(ErrConflict, fmt.Sprintf("run task %d: already queued", id))
+			return errorf(ErrConflict, fmt.Sprintf("submit task %d: already queued", id))
 		case task.StatusRunning:
-			return errorf(ErrConflict, fmt.Sprintf("run task %d: already running", id))
+			return errorf(ErrConflict, fmt.Sprintf("submit task %d: already running", id))
 		case task.StatusSucceeded:
-			return errorf(ErrConflict, fmt.Sprintf("run task %d: already finished", id))
+			return errorf(ErrConflict, fmt.Sprintf("submit task %d: already finished", id))
 		case task.StatusFailed:
-			return errorf(ErrConflict, fmt.Sprintf("run task %d: failed task is terminal, reset it to ready before rerun", id))
+			return errorf(ErrConflict, fmt.Sprintf("submit task %d: failed task is terminal, reset it to ready before resubmitting", id))
 		default:
-			return errorf(ErrConflict, fmt.Sprintf("run task %d: unknown status %s", id, t.Status))
+			return errorf(ErrConflict, fmt.Sprintf("submit task %d: unknown status %s", id, t.Status))
 		}
 	}
 }
@@ -405,6 +454,11 @@ func (s *Service) HandleResult(event Event) error {
 	}
 
 	if taskToDispatchID == 0 {
+		return nil
+	}
+
+	if s.pendingDispatchNotifier != nil {
+		s.pendingDispatchNotifier(taskToDispatchID)
 		return nil
 	}
 

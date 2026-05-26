@@ -35,13 +35,18 @@ func New(appLayer *app.App) http.Handler {
 	handler := &Handler{app: appLayer}
 
 	mux := http.NewServeMux()
+	mux.HandleFunc("GET /healthz", handler.healthz)
 	mux.HandleFunc("GET /tasks", handler.listTasks)
 	mux.HandleFunc("POST /tasks", handler.addTask)
 	mux.HandleFunc("GET /tasks/{id}", handler.getTask)
 	mux.HandleFunc("PATCH /tasks/{id}", handler.updateTask)
 	mux.HandleFunc("DELETE /tasks/{id}", handler.deleteTask)
-	mux.HandleFunc("POST /tasks/{id}/run", handler.runTask)
+	mux.HandleFunc("POST /tasks/{id}/submit", handler.submitTask)
 	return mux
+}
+
+func (h *Handler) healthz(w http.ResponseWriter, r *http.Request) {
+	writeJSON(w, http.StatusOK, map[string]string{"status": "ok"})
 }
 
 func (h *Handler) listTasks(w http.ResponseWriter, r *http.Request) {
@@ -123,14 +128,14 @@ func (h *Handler) deleteTask(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(http.StatusNoContent)
 }
 
-func (h *Handler) runTask(w http.ResponseWriter, r *http.Request) {
+func (h *Handler) submitTask(w http.ResponseWriter, r *http.Request) {
 	id, err := parseTaskID(r.PathValue("id"))
 	if err != nil {
 		writeError(w, http.StatusBadRequest, err)
 		return
 	}
 
-	current, err := h.app.RunTask(id)
+	current, err := h.app.SubmitTask(id)
 	if err != nil {
 		writeError(w, statusCodeForError(err), err)
 		return
@@ -170,6 +175,8 @@ func statusCodeForError(err error) int {
 		return http.StatusNotFound
 	case service.IsCode(err, service.ErrConflict):
 		return http.StatusConflict
+	case service.IsCode(err, service.ErrUnavailable):
+		return http.StatusServiceUnavailable
 	default:
 		return http.StatusInternalServerError
 	}

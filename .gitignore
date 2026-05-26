@@ -1,0 +1,8 @@
+data/serve.lock
+*.out
+*.test
+coverage.out
+todo
+.DS_Store
+.idea/
+.vscode/

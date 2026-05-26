@@ -1,79 +1,196 @@
 # todo
 
-A small CLI for managing todo tasks.
+一个用 Go 写的小型任务执行服务。它从本地 CLI 逐步演进成了一个由 HTTP 控制的长运行时服务。
 
-This version introduces an explicit long-running `serve` mode and starts separating
-command-line entrypoints from runtime ownership. It now also includes a minimal
-HTTP control plane for listing tasks and submitting runs.
+这个项目的目标不只是 CRUD，而是把“任务执行”做成一个真正有服务语义的系统：`submit` 请求会先被持久化，再由长运行时统一派发；遇到临时失败可以自动重试；服务中断后也能在重启时恢复。
 
-## Commands
+当前阶段可以把它理解为：
+
+- 一个单机版的任务执行服务原型
+- 一个围绕状态机、重试、恢复、服务边界构建的后端训练项目
+- 后续演进到 MySQL、缓存、消息队列之前的 runtime baseline
+
+## 项目定位
+
+- 目标不是做一个简单待办清单，而是练习“任务执行服务”在真实后端语境下的基本能力
+- 当前版本聚焦单机 runtime、生命周期管理、失败重试、中断恢复、HTTP 控制面和可测试性
+- 当前版本有意不引入数据库、缓存、消息队列，避免把多个问题混进同一个 checkpoint
+
+## 当前能力
+
+- 提供长运行的 `serve` 入口，负责 runtime ownership
+- `serve` 之外的 CLI 命令通过 HTTP control plane 与服务交互
+- 用明确的状态机管理任务生命周期
+- 支持按配置上限进行失败重试
+- 服务重启后可以恢复中断任务
+- 提供 runtime 配置、结构化日志，以及 `GET /healthz` 健康检查
+- 用 service tests 和 integration tests 验证生命周期行为
+
+## 核心流程
 
 ```text
-todo serve
-todo add "write readme" "echo hello"
-todo list
-todo get <task-id>
-todo update <task-id> "new title" [status] [command]
-todo update <task-id> ready [command]
-todo delete <task-id>
-todo run <task-id>
+CLI / HTTP request
+  -> server
+  -> app
+  -> service
+  -> store / executor
 ```
 
-- `run` only accepts tasks in `ready`
-- `update <task-id> ... ready` resets a non-active task back to `ready`
-- active tasks in `pending`, `queued`, or `running` cannot be deleted or edited
-- `failed` is terminal; rerun requires explicitly resetting the task to `ready`
-- `serve` starts the long-running executor/runtime, resumes pending work, and
-  serves HTTP on `127.0.0.1:8080` by default
-- `list` and `run` now call that HTTP control plane; the other CLI commands still
-  operate locally against the file store
+`submit` 不等于“立刻开始执行”。它表示“接受一次执行请求并先持久化”。真正的执行派发由长运行的 `serve` runtime 负责。
 
-## Data
+## 项目结构
 
-Tasks are stored in `data/tasks.json`.
+```text
+.
+├── app/             # 应用层，收敛 service 接口
+├── client/          # CLI 侧 HTTP client
+├── data/            # 本地持久化数据与 runtime lock
+├── runner/          # 命令执行抽象与 shell runner
+├── server/          # HTTP handler 与协议层
+├── service/         # 生命周期、重试、恢复、派发语义
+├── store/           # file-backed store
+├── task/            # 任务模型与状态定义
+├── main.go          # CLI 入口
+└── main_runtime.go  # serve runtime、事件循环、恢复与调度
+```
 
-`todo serve` also creates `data/serve.lock` to prevent multiple local runtime
-instances from starting at the same time.
+## 任务生命周期
 
-Set `TODO_SERVER_ADDR` to change the listen address for both `serve` and the
-HTTP client used by `list` and `run`.
+```text
+ready -> pending -> queued -> running -> succeeded/failed
+```
 
-## Status
+- `ready`：任务可以被编辑，也可以发起 `submit`
+- `pending`：执行请求已经被接受并持久化，但还没有进入 executor
+- `queued`：任务已经进入 executor queue
+- `running`：executor 已经开始执行
+- `succeeded`：命令执行成功
+- `failed`：任务已耗尽重试次数，或无法恢复到可执行状态
 
-The current version supports queued task execution:
+当前版本的生命周期语义：
 
-- `ready`
-- `pending`
-- `queued`
-- `running`
-- `succeeded`
-- `failed`
+- `submit` 只接受 `ready` 状态的任务
+- 失败但未达到重试上限的任务会自动重新入队
+- 重启时会把中断遗留的 `queued` 和 `running` 任务恢复成 `pending`
+- 启动恢复和 pending dispatch loop 会继续尝试派发已接受的 `pending` 任务
+- 队列背压可能让任务暂时停留在 `pending`，直到成功派发或超时失败
 
-Status meaning in the current model:
+## Runtime 特性
 
-- `ready`: task is editable and can be submitted with `run`
-- `pending`: task has been accepted for execution but has not yet entered the executor queue
-- `queued`: task has been successfully submitted into the executor queue
-- `running`: the executor has started processing the task
-- `succeeded`: command finished successfully
-- `failed`: task reached its retry limit and is no longer retriable
+- 通过 `data/serve.lock` 保证单实例本地 runtime lock
+- 对 `data/tasks.json` 采用原子文件写入
+- 支持配置 worker 数量、queue 大小、task timeout、retry limit、pending dispatch 时序
+- 通过 `slog` 输出结构化 runtime 日志
+- 提供 `GET /healthz` 健康检查接口
 
-## Current Behavior
+## 命令
 
-- `attempts` is incremented when a queued task is confirmed as `running`
-- failed attempts below the retry limit are automatically requeued
-- startup recovery converts stale `queued` and `running` tasks back to `pending`
-- `serve` resumes persisted pending work into its local executor when it starts
-- `run` now persists a task as `pending`; the long-running `serve` process is responsible for dispatching and execution
-- store writes use atomic temp-file replacement to reduce the risk of corrupting `tasks.json`
-- this version now has a local long-running `serve` mode and a minimal network/client-server control plane for `list` and `run`
+```text
+go run . serve
+go run . add "write readme" "echo hello"
+go run . list
+go run . get <task-id>
+go run . update <task-id> "new title" [ready] [command]
+go run . update <task-id> ready [command]
+go run . delete <task-id>
+go run . submit <task-id>
+```
 
-## What Changed In This Iteration
+行为说明：
 
-- added an explicit `todo serve` runtime entrypoint
-- moved recovery, executor startup, event processing, and graceful shutdown under `serve`
-- split durable pending state from executor-queued state
-- kept retry and resume behavior under the runtime-owned executor flow
-- hardened file persistence with atomic store writes
-- added local single-instance protection for `serve`
-- reintroduced thin `app`, `server`, and `client` packages for `GET /tasks` and `POST /tasks/{id}/run`
+- `serve` 之外的 CLI 命令都会走 HTTP control plane
+- 处于 `pending`、`queued`、`running` 的活跃任务不能被删除或修改
+- `failed` 是终态；如需再次提交，必须先把任务重置回 `ready`
+
+## 快速开始
+
+环境要求：
+
+- Go `1.22`
+
+启动 runtime：
+
+```bash
+go run . serve
+```
+
+在另一个终端创建并提交任务：
+
+```bash
+go run . add "demo" "echo hello"
+go run . list
+go run . submit 1
+go run . get 1
+```
+
+检查服务健康状态：
+
+```bash
+curl http://127.0.0.1:8080/healthz
+```
+
+## 配置
+
+服务内置了一组默认配置，也可以通过环境变量覆盖。
+
+| 变量 | 作用 | 默认值 |
+| --- | --- | --- |
+| `TODO_SERVER_ADDR` | HTTP 监听地址，同时也是 CLI 默认请求地址 | `127.0.0.1:8080` |
+| `TODO_TASKS_FILE` | 任务持久化文件路径 | `data/tasks.json` |
+| `TODO_SERVE_LOCK_FILE` | 单实例运行锁文件路径 | `data/serve.lock` |
+| `TODO_DEFAULT_MAX_ATTEMPTS` | 新任务默认重试上限 | `3` |
+| `TODO_WORKER_COUNT` | executor worker 数量 | `1` |
+| `TODO_QUEUE_SIZE` | executor queue 大小 | `10` |
+| `TODO_TASK_TIMEOUT` | 单个任务的执行超时 | `30s` |
+| `TODO_PENDING_DISPATCH_POLL_INTERVAL` | pending 派发重试轮询间隔 | `300ms` |
+| `TODO_PENDING_DISPATCH_TIMEOUT` | 任务在 pending 状态等待派发的最大时长 | `6s` |
+| `TODO_SHUTDOWN_TIMEOUT` | HTTP 服务优雅关闭超时 | `5s` |
+| `TODO_CLIENT_TIMEOUT` | CLI HTTP client 超时 | `5s` |
+
+示例：
+
+```bash
+TODO_SERVER_ADDR=127.0.0.1:9090 \
+TODO_WORKER_COUNT=2 \
+TODO_TASK_TIMEOUT=45s \
+go run . serve
+```
+
+## 测试
+
+运行完整测试套件：
+
+```bash
+go test ./...
+```
+
+当前测试覆盖：
+
+- service 层生命周期流转
+- retry 和 queue backpressure 行为
+- 中断恢复与 pending resume
+- 配置加载与校验
+- health endpoint 行为
+- client -> server -> app -> service -> executor 的完整 integration flow
+
+## 文档
+
+- [项目历史记录](./docs/history.md)
+- `docs/reference/`：保留的早期参考笔记，不作为当前版本的权威说明
+
+## 当前范围
+
+这个版本有意保持为单机、file-backed 的服务实现，重点放在 service boundary、生命周期管理、中断恢复，以及可测试的 runtime 语义，而不是分布式基础设施。
+
+当前版本边界：
+
+- 已包含：单机 `serve` runtime、HTTP control plane、可靠的 `pending -> queued -> running` 生命周期、retry/recovery 机制、原子文件持久化，以及 integration coverage
+- 暂未包含：数据库持久化、分布式 worker 协调、缓存 / message queue 集成，以及高并发压测优化
+- runtime 运行过程中产生的数据不视为源码资产；当前提交的 `data/tasks.json` 保持为空
+
+下一步比较自然的升级方向：
+
+- 容器化运行时打包
+- 数据库持久化
+- 更明确的 metrics / tracing 暴露
+- 更深入的稳定性和负载验证

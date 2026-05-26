@@ -9,6 +9,7 @@ import (
 )
 
 func TestAddTask(t *testing.T) {
+	// 验证客户端会向新增任务接口发送正确请求，并解析创建结果。
 	apiClient := New("http://todo.test")
 	apiClient.httpClient = &http.Client{
 		Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
@@ -31,6 +32,7 @@ func TestAddTask(t *testing.T) {
 }
 
 func TestListTasks(t *testing.T) {
+	// 验证客户端会请求任务列表接口，并正确解码返回的任务数组。
 	apiClient := New("http://todo.test")
 	apiClient.httpClient = &http.Client{
 		Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
@@ -52,6 +54,7 @@ func TestListTasks(t *testing.T) {
 }
 
 func TestGetTask(t *testing.T) {
+	// 验证客户端会按任务 ID 请求详情，并解析单个任务响应。
 	apiClient := New("http://todo.test")
 	apiClient.httpClient = &http.Client{
 		Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
@@ -74,6 +77,7 @@ func TestGetTask(t *testing.T) {
 }
 
 func TestDeleteTask(t *testing.T) {
+	// 验证客户端会发送删除请求，并接受无内容响应。
 	apiClient := New("http://todo.test")
 	apiClient.httpClient = &http.Client{
 		Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
@@ -94,16 +98,17 @@ func TestDeleteTask(t *testing.T) {
 	}
 }
 
-func TestRunTaskReturnsAPIError(t *testing.T) {
+func TestSubmitTaskReturnsAPIError(t *testing.T) {
+	// 验证提交执行请求接口返回业务错误时，客户端会把 API 错误透传出来。
 	apiClient := New("http://todo.test")
 	apiClient.httpClient = &http.Client{
 		Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
-			return jsonResponse(http.StatusNotFound, `{"error":"run task 9: not found"}`), nil
+			return jsonResponse(http.StatusNotFound, `{"error":"submit task 9: not found"}`), nil
 		}),
 	}
-	_, err := apiClient.RunTask(9)
-	if err == nil || !strings.Contains(err.Error(), "run task 9: not found") {
-		t.Fatalf("RunTask() error = %v, want not-found message", err)
+	_, err := apiClient.SubmitTask(9)
+	if err == nil || !strings.Contains(err.Error(), "submit task 9: not found") {
+		t.Fatalf("SubmitTask() error = %v, want not-found message", err)
 	}
 }
 

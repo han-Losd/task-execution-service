@@ -17,15 +17,22 @@ func main() {
 		return
 	}
 
-	apiClient := newAPIClient()
+	cfg, err := loadConfig()
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "error: %v\n", err)
+		os.Exit(1)
+	}
+
+	applyConfig(cfg)
+	apiClient := newAPIClient(cfg)
 	command := os.Args[1]
 	args := os.Args[2:]
 
-	var err error
+	err = nil
 
 	switch command {
 	case "serve":
-		err = runServe(context.Background())
+		err = runServe(context.Background(), cfg)
 	case "add":
 		err = addTask(apiClient, args)
 	case "list":
@@ -36,8 +43,8 @@ func main() {
 		err = updateTask(apiClient, args)
 	case "delete":
 		err = deleteTask(apiClient, args)
-	case "run":
-		err = runTask(apiClient, args)
+	case "submit":
+		err = submitTask(apiClient, args)
 	case "help":
 		usage()
 		return
@@ -121,7 +128,7 @@ func updateTask(apiClient *client.Client, args []string) error {
 	status := ""
 	command := ""
 
-	// Allow `update <id> ready` to reset a task without forcing a title.
+	// 允许使用 `update <id> ready` 直接重置任务，而不必强制更新标题。
 	if updates[0] == task.StatusReady {
 		status = task.StatusReady
 		if len(updates) > 1 {
@@ -165,13 +172,13 @@ func deleteTask(apiClient *client.Client, args []string) error {
 	return nil
 }
 
-func runTask(apiClient *client.Client, args []string) error {
+func submitTask(apiClient *client.Client, args []string) error {
 	id, err := parseID(args)
 	if err != nil {
 		return err
 	}
 
-	t, err := apiClient.RunTask(id)
+	t, err := apiClient.SubmitTask(id)
 	if err != nil {
 		return err
 	}
@@ -203,11 +210,11 @@ func usage() {
 	fmt.Println("  go run . update <task id> <title> [ready] [command]")
 	fmt.Println("  go run . update <task id> ready [command]")
 	fmt.Println("  go run . delete <task id>")
-	fmt.Println("  go run . run <task id>")
+	fmt.Println("  go run . submit <task id>")
 }
 
-func newAPIClient() *client.Client {
-	return client.New(controlBaseURL())
+func newAPIClient(cfg Config) *client.Client {
+	return client.NewWithHTTPClient(controlBaseURL(cfg), newHTTPClient(cfg))
 }
 
 func printTask(current task.Task) {

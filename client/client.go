@@ -32,9 +32,17 @@ type updateTaskRequest struct {
 }
 
 func New(baseURL string) *Client {
+	return NewWithHTTPClient(baseURL, http.DefaultClient)
+}
+
+func NewWithHTTPClient(baseURL string, httpClient *http.Client) *Client {
+	if httpClient == nil {
+		httpClient = http.DefaultClient
+	}
+
 	return &Client{
 		baseURL:    strings.TrimRight(baseURL, "/"),
-		httpClient: http.DefaultClient,
+		httpClient: httpClient,
 	}
 }
 
@@ -85,9 +93,9 @@ func (c *Client) DeleteTask(id int) error {
 	return c.doJSON(http.MethodDelete, fmt.Sprintf("/tasks/%d", id), nil, nil)
 }
 
-func (c *Client) RunTask(id int) (task.Task, error) {
+func (c *Client) SubmitTask(id int) (task.Task, error) {
 	var current task.Task
-	if err := c.doJSON(http.MethodPost, fmt.Sprintf("/tasks/%d/run", id), map[string]string{}, &current); err != nil {
+	if err := c.doJSON(http.MethodPost, fmt.Sprintf("/tasks/%d/submit", id), map[string]string{}, &current); err != nil {
 		return task.Task{}, err
 	}
 

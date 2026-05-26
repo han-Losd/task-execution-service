@@ -36,6 +36,7 @@ func (r *blockingRunner) RunCommand(ctx context.Context, command string) (string
 }
 
 func TestExecutorStopDrainsRunningTaskAndClosesEvents(t *testing.T) {
+	// 验证 Stop 会等待当前任务跑完，并在收尾后关闭事件通道。
 	runner := newBlockingRunner()
 	executor := NewExecutor(1, 2, runner)
 	executor.Start(context.Background())
@@ -99,6 +100,7 @@ collect:
 }
 
 func TestExecutorRejectsSubmitAfterStop(t *testing.T) {
+	// 验证 executor 停止后不会再接受新任务。
 	executor := NewExecutor(1, 1, nil)
 	executor.Start(context.Background())
 	executor.Stop()
@@ -109,6 +111,7 @@ func TestExecutorRejectsSubmitAfterStop(t *testing.T) {
 }
 
 func TestExecutorStopDoesNotCancelRunningTask(t *testing.T) {
+	// 验证 Stop 不会粗暴打断已经开始执行的任务。
 	runner := newBlockingRunner()
 	executor := NewExecutor(1, 1, runner)
 	executor.Start(context.Background())

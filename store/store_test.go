@@ -10,6 +10,7 @@ import (
 )
 
 func TestUpdateWritesTasksAtomically(t *testing.T) {
+	// 验证更新会先写临时文件再原子替换正式文件，且不会留下临时残留。
 	storePath := filepath.Join(t.TempDir(), "tasks.json")
 	st := NewFileStore(storePath)
 

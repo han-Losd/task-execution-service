@@ -1,15 +1,17 @@
 package task
 
 const (
-	DefaultMaxAttempts = 3
-
-	StatusReady     = "ready"
+	StatusReady = "ready"
+	// StatusPending 表示执行请求已经被接受并持久化，
+	// 但任务还没有进入 executor。
 	StatusPending   = "pending"
 	StatusQueued    = "queued"
 	StatusRunning   = "running"
 	StatusSucceeded = "succeeded"
 	StatusFailed    = "failed"
 )
+
+var DefaultMaxAttempts = 3
 
 type Task struct {
 	ID          int    `json:"id"`

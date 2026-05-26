@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"os"
 	"os/signal"
@@ -16,61 +17,68 @@ import (
 	"todo/server"
 	"todo/service"
 	"todo/store"
-	"todo/task"
 )
-
-const tasksFilePath = "data/tasks.json"
-const serveLockFilePath = "data/serve.lock"
-const defaultServerAddr = "127.0.0.1:8080"
-const pendingDispatchPollInterval = 300 * time.Millisecond
-const pendingDispatchTimeout = 6 * time.Second
 
 type serveLock struct {
 	path string
 }
 
-func controlListenAddr() string {
-	if addr := os.Getenv("TODO_SERVER_ADDR"); addr != "" {
-		return addr
-	}
+type pendingDispatcher struct {
+	taskService *service.Service
+	cfg         Config
+	logger      *slog.Logger
 
-	return defaultServerAddr
+	enqueueCh chan int
 }
 
-func controlBaseURL() string {
-	return "http://" + controlListenAddr()
-}
-
-func runServe(parent context.Context) error {
+func runServe(parent context.Context, cfg Config) error {
 	ctx, stop := signal.NotifyContext(parent, os.Interrupt, syscall.SIGTERM)
 	defer stop()
+	logger := newRuntimeLogger()
 
-	lock, err := acquireServeLock(serveLockFilePath)
+	lock, err := acquireServeLock(cfg.ServeLockFilePath)
 	if err != nil {
 		return err
 	}
 	defer lock.Release()
 
-	taskService, executor := newServeRuntime()
+	taskService, executor := newServeRuntime(cfg)
 	apiApp := app.New(taskService)
 	httpServer := &http.Server{
-		Addr:    controlListenAddr(),
+		Addr:    cfg.ServerAddr,
 		Handler: server.New(apiApp),
 	}
 	defer func() {
-		shutdownCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		shutdownCtx, cancel := context.WithTimeout(context.Background(), cfg.ShutdownTimeout)
 		defer cancel()
 		if err := httpServer.Shutdown(shutdownCtx); err != nil && err != http.ErrServerClosed {
-			fmt.Fprintf(os.Stderr, "http shutdown error: %v\n", err)
+			logger.Error("http shutdown failed", "error", err)
 		}
 	}()
 
+	logger.Info(
+		"service starting",
+		"server_addr", cfg.ServerAddr,
+		"tasks_file", cfg.TasksFilePath,
+		"worker_count", cfg.WorkerCount,
+		"queue_size", cfg.QueueSize,
+		"task_timeout", cfg.TaskTimeout,
+		"pending_dispatch_retry_interval", cfg.PendingDispatchPollInterval,
+		"pending_dispatch_timeout", cfg.PendingDispatchTimeout,
+	)
+
+	logger.Info("recovering interrupted tasks")
 	if err := taskService.RecoverTasks(); err != nil {
 		return fmt.Errorf("recover tasks: %w", err)
 	}
+	logger.Info("recovered interrupted tasks")
 
 	executor.Start(ctx)
 	defer executor.Stop()
+	logger.Info("executor started")
+
+	dispatcher := newPendingDispatcher(taskService, cfg, logger)
+	taskService.SetPendingDispatchNotifier(dispatcher.Enqueue)
 
 	var eventWG sync.WaitGroup
 	eventWG.Add(1)
@@ -78,11 +86,13 @@ func runServe(parent context.Context) error {
 		defer eventWG.Done()
 		for event := range executor.Events() {
 			if err := taskService.HandleEvent(event); err != nil {
-				fmt.Fprintf(os.Stderr, "handle event error: %v\n", err)
+				logger.Error("executor event handling failed", "event_type", event.Type, "task_id", event.TaskID, "error", err)
 			}
 		}
 	}()
 	defer eventWG.Wait()
+
+	go dispatcher.Run(ctx)
 
 	serverErrCh := make(chan error, 1)
 	go func() {
@@ -90,17 +100,20 @@ func runServe(parent context.Context) error {
 			serverErrCh <- err
 		}
 	}()
+	logger.Info("http server listening", "server_addr", cfg.ServerAddr)
 
-	go pollPendingTasks(ctx, taskService)
-
+	logger.Info("resuming pending tasks")
 	if err := taskService.ResumePendingTasks(); err != nil {
 		return fmt.Errorf("resume pending tasks: %w", err)
 	}
+	logger.Info("resumed pending tasks")
 
 	select {
 	case <-ctx.Done():
+		logger.Info("service stopping", "reason", "signal received")
 		return nil
 	case err := <-serverErrCh:
+		logger.Error("http server stopped unexpectedly", "error", err)
 		return fmt.Errorf("serve http: %w", err)
 	}
 }
@@ -144,64 +157,142 @@ func (l *serveLock) Release() error {
 	return nil
 }
 
-func newServeRuntime() (*service.Service, *service.Executor) {
-	fileStore := store.NewFileStore(tasksFilePath)
+func newServeRuntime(cfg Config) (*service.Service, *service.Executor) {
+	fileStore := store.NewFileStore(cfg.TasksFilePath)
 	commandRunner := runner.NewShellRunner()
-	executor := service.NewExecutor(1, 10, commandRunner)
+	executor := service.NewExecutor(cfg.WorkerCount, cfg.QueueSize, commandRunner)
+	executor.SetTaskTimeout(cfg.TaskTimeout)
 	taskService := service.NewTaskService(fileStore, executor)
 	return taskService, executor
 }
 
-func pollPendingTasks(ctx context.Context, taskService *service.Service) {
-	ticker := time.NewTicker(pendingDispatchPollInterval)
-	defer ticker.Stop()
+func newPendingDispatcher(taskService *service.Service, cfg Config, logger *slog.Logger) *pendingDispatcher {
+	return &pendingDispatcher{
+		taskService: taskService,
+		cfg:         cfg,
+		logger:      logger,
+		enqueueCh:   make(chan int, max(cfg.QueueSize*2, 16)),
+	}
+}
 
-	pendingSince := make(map[int]time.Time)
+func (d *pendingDispatcher) Enqueue(taskID int) {
+	d.enqueueCh <- taskID
+}
 
-	for {
-		select {
-		case <-ctx.Done():
+func (d *pendingDispatcher) Run(ctx context.Context) {
+	queue := make([]int, 0)
+	queued := make(map[int]struct{})
+	firstQueuedAt := make(map[int]time.Time)
+	var currentID int
+	var retryTimer *time.Timer
+	var retryCh <-chan time.Time
+
+	stopTimer := func() {
+		if retryTimer == nil {
 			return
-		case <-ticker.C:
-			tasks, err := taskService.ListTasks()
-			if err != nil {
-				fmt.Fprintf(os.Stderr, "pending poll error: %v\n", err)
-				continue
-			}
-
-			now := time.Now()
-			activePending := make(map[int]struct{})
-
-			for _, current := range tasks {
-				if current.Status != task.StatusPending {
-					delete(pendingSince, current.ID)
-					continue
-				}
-
-				activePending[current.ID] = struct{}{}
-				if _, ok := pendingSince[current.ID]; !ok {
-					pendingSince[current.ID] = now
-				}
-
-				if now.Sub(pendingSince[current.ID]) >= pendingDispatchTimeout {
-					if _, err := taskService.FailPendingTask(current.ID, "dispatch timed out waiting for executor queue"); err != nil {
-						fmt.Fprintf(os.Stderr, "pending timeout error: %v\n", err)
-					}
-					delete(pendingSince, current.ID)
-					continue
-				}
-
-				_, _, err := taskService.DispatchPendingTask(current.ID)
-				if err != nil {
-					fmt.Fprintf(os.Stderr, "pending dispatch error: %v\n", err)
-				}
-			}
-
-			for id := range pendingSince {
-				if _, ok := activePending[id]; !ok {
-					delete(pendingSince, id)
-				}
+		}
+		if !retryTimer.Stop() {
+			select {
+			case <-retryTimer.C:
+			default:
 			}
 		}
+		retryCh = nil
 	}
+
+	for {
+		if currentID == 0 && len(queue) > 0 {
+			currentID = queue[0]
+			queue = queue[1:]
+		}
+
+		if currentID != 0 {
+			currentTaskID := currentID
+			current, dispatchResult, err := d.taskService.DispatchPendingTask(currentTaskID)
+			switch {
+			case err == nil && dispatchResult == service.DispatchQueued:
+				delete(queued, currentTaskID)
+				delete(firstQueuedAt, currentTaskID)
+				currentID = 0
+				stopTimer()
+				continue
+			case err == nil && dispatchResult == service.DispatchFailed:
+				delete(queued, currentTaskID)
+				delete(firstQueuedAt, currentTaskID)
+				currentID = 0
+				stopTimer()
+				d.logger.Warn("pending task dispatch failed permanently", "task_id", currentTaskID, "status", current.Status, "error", current.ErrorMsg)
+				continue
+			case err == nil && dispatchResult == service.DispatchPending:
+				if _, ok := firstQueuedAt[currentTaskID]; !ok {
+					firstQueuedAt[currentTaskID] = time.Now()
+				}
+				if time.Since(firstQueuedAt[currentTaskID]) >= d.cfg.PendingDispatchTimeout {
+					if _, failErr := d.taskService.FailPendingTask(currentTaskID, "dispatch timed out waiting for executor queue"); failErr != nil {
+						d.logger.Error("pending timeout handling failed", "task_id", currentTaskID, "error", failErr)
+					} else {
+						d.logger.Warn("pending task timed out waiting for dispatch", "task_id", currentTaskID, "timeout", d.cfg.PendingDispatchTimeout)
+					}
+					delete(queued, currentTaskID)
+					delete(firstQueuedAt, currentTaskID)
+					currentID = 0
+					stopTimer()
+					continue
+				}
+				if retryTimer == nil {
+					retryTimer = time.NewTimer(d.cfg.PendingDispatchPollInterval)
+				} else {
+					retryTimer.Reset(d.cfg.PendingDispatchPollInterval)
+				}
+				retryCh = retryTimer.C
+			default:
+				if service.IsCode(err, service.ErrConflict) || service.IsCode(err, service.ErrNotFound) {
+					d.logger.Warn("dropping stale pending dispatch request", "task_id", currentTaskID, "error", err)
+					delete(queued, currentTaskID)
+					delete(firstQueuedAt, currentTaskID)
+					currentID = 0
+					stopTimer()
+					continue
+				}
+				if _, failErr := d.taskService.FailPendingTask(currentTaskID, fmt.Sprintf("dispatch failed: %v", err)); failErr != nil {
+					d.logger.Error("pending task fatal dispatch handling failed", "task_id", currentTaskID, "dispatch_error", err, "error", failErr)
+				} else {
+					d.logger.Error("pending task dispatch failed permanently", "task_id", currentTaskID, "error", err)
+				}
+				delete(queued, currentTaskID)
+				delete(firstQueuedAt, currentTaskID)
+				currentID = 0
+				stopTimer()
+				continue
+			}
+		}
+
+		select {
+		case <-ctx.Done():
+			stopTimer()
+			return
+		case taskID := <-d.enqueueCh:
+			if taskID == 0 {
+				continue
+			}
+			if _, ok := queued[taskID]; ok || taskID == currentID {
+				continue
+			}
+			queued[taskID] = struct{}{}
+			queue = append(queue, taskID)
+		case <-retryCh:
+			retryCh = nil
+		}
+	}
+}
+
+func newRuntimeLogger() *slog.Logger {
+	return slog.New(slog.NewTextHandler(os.Stderr, nil))
+}
+
+func max(a, b int) int {
+	if a > b {
+		return a
+	}
+	return b
 }

@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
-	"sync"
 	"testing"
 
 	"todo/app"
@@ -15,6 +14,7 @@ import (
 )
 
 func TestListTasks(t *testing.T) {
+	// 验证列表接口会返回已有任务，并给出 200 状态码。
 	st := store.NewFileStore(t.TempDir() + "/tasks.json")
 	svc := service.NewTaskService(st, nil)
 	seedServerTasks(t, st, []task.Task{{
@@ -44,7 +44,29 @@ func TestListTasks(t *testing.T) {
 	}
 }
 
+func TestHealthz(t *testing.T) {
+	// 验证健康检查接口会返回 ok 状态。
+	req := httptest.NewRequest(http.MethodGet, "/healthz", nil)
+	rec := httptest.NewRecorder()
+
+	New(nil).ServeHTTP(rec, req)
+
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d, want %d", rec.Code, http.StatusOK)
+	}
+
+	var body map[string]string
+	if err := json.NewDecoder(rec.Body).Decode(&body); err != nil {
+		t.Fatalf("decode response: %v", err)
+	}
+
+	if body["status"] != "ok" {
+		t.Fatalf("body = %#v, want status ok", body)
+	}
+}
+
 func TestAddTask(t *testing.T) {
+	// 验证新增任务接口会创建 ready 状态的任务并返回 201。
 	st := store.NewFileStore(t.TempDir() + "/tasks.json")
 	svc := service.NewTaskService(st, nil)
 
@@ -69,6 +91,7 @@ func TestAddTask(t *testing.T) {
 }
 
 func TestGetTaskReturnsNotFound(t *testing.T) {
+	// 验证请求不存在的任务时，服务端会返回 404。
 	st := store.NewFileStore(t.TempDir() + "/tasks.json")
 	svc := service.NewTaskService(st, nil)
 
@@ -82,24 +105,10 @@ func TestGetTaskReturnsNotFound(t *testing.T) {
 	}
 }
 
-func TestRunTaskDispatchesImmediately(t *testing.T) {
+func TestSubmitTaskDispatchesImmediately(t *testing.T) {
+	// 验证提交执行请求接口会返回“已接受”的 pending 状态。
 	st := store.NewFileStore(t.TempDir() + "/tasks.json")
-	executor := service.NewExecutor(1, 1, nil)
-	executor.Start(nil)
-	var eventWG sync.WaitGroup
-	eventWG.Add(1)
-	go func() {
-		defer eventWG.Done()
-		for i := 0; i < 2; i++ {
-			<-executor.Events()
-		}
-	}()
-	defer func() {
-		executor.Stop()
-		eventWG.Wait()
-	}()
-
-	svc := service.NewTaskService(st, executor)
+	svc := service.NewTaskService(st, nil)
 	seedServerTasks(t, st, []task.Task{{
 		ID:          1,
 		Title:       "demo",
@@ -108,7 +117,7 @@ func TestRunTaskDispatchesImmediately(t *testing.T) {
 		MaxAttempts: task.DefaultMaxAttempts,
 	}})
 
-	req := httptest.NewRequest(http.MethodPost, "/tasks/1/run", nil)
+	req := httptest.NewRequest(http.MethodPost, "/tasks/1/submit", nil)
 	rec := httptest.NewRecorder()
 
 	New(app.New(svc)).ServeHTTP(rec, req)
@@ -122,12 +131,13 @@ func TestRunTaskDispatchesImmediately(t *testing.T) {
 		t.Fatalf("decode response: %v", err)
 	}
 
-	if current.Status != task.StatusQueued {
-		t.Fatalf("status = %s, want %s", current.Status, task.StatusQueued)
+	if current.Status != task.StatusPending {
+		t.Fatalf("status = %s, want %s", current.Status, task.StatusPending)
 	}
 }
 
-func TestRunTaskReturnsConflictForTerminalTask(t *testing.T) {
+func TestSubmitTaskReturnsConflictForTerminalTask(t *testing.T) {
+	// 验证终态任务再次提交执行请求时，服务端会返回冲突状态。
 	st := store.NewFileStore(t.TempDir() + "/tasks.json")
 	svc := service.NewTaskService(st, nil)
 	seedServerTasks(t, st, []task.Task{{
@@ -139,7 +149,7 @@ func TestRunTaskReturnsConflictForTerminalTask(t *testing.T) {
 		MaxAttempts: task.DefaultMaxAttempts,
 	}})
 
-	req := httptest.NewRequest(http.MethodPost, "/tasks/1/run", nil)
+	req := httptest.NewRequest(http.MethodPost, "/tasks/1/submit", nil)
 	rec := httptest.NewRecorder()
 
 	New(app.New(svc)).ServeHTTP(rec, req)
@@ -149,7 +159,33 @@ func TestRunTaskReturnsConflictForTerminalTask(t *testing.T) {
 	}
 }
 
+func TestSubmitTaskReturnsServiceUnavailableWhenExecutorCannotAcceptWork(t *testing.T) {
+	// 挂了 runtime dispatcher 的服务在 executor 不可用时应返回 503，
+	// 而不是把任务推进到 pending。
+	st := store.NewFileStore(t.TempDir() + "/tasks.json")
+	executor := service.NewExecutor(1, 1, nil)
+	svc := service.NewTaskService(st, executor)
+	svc.SetPendingDispatchNotifier(func(int) {})
+	seedServerTasks(t, st, []task.Task{{
+		ID:          1,
+		Title:       "demo",
+		Status:      task.StatusReady,
+		Command:     "echo ok",
+		MaxAttempts: task.DefaultMaxAttempts,
+	}})
+
+	req := httptest.NewRequest(http.MethodPost, "/tasks/1/submit", nil)
+	rec := httptest.NewRecorder()
+
+	New(app.New(svc)).ServeHTTP(rec, req)
+
+	if rec.Code != http.StatusServiceUnavailable {
+		t.Fatalf("status = %d, want %d body=%s", rec.Code, http.StatusServiceUnavailable, rec.Body.String())
+	}
+}
+
 func TestDeleteTaskReturnsNoContent(t *testing.T) {
+	// 验证删除任务成功时，服务端会返回 204 无内容。
 	st := store.NewFileStore(t.TempDir() + "/tasks.json")
 	svc := service.NewTaskService(st, nil)
 	seedServerTasks(t, st, []task.Task{{

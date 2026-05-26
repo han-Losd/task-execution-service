@@ -20,6 +20,7 @@ func seedTasks(t *testing.T, st *store.Store, seeded []task.Task) {
 }
 
 func TestDeleteTaskRejectsActiveTask(t *testing.T) {
+	// 活跃中的任务不能删除；这里把 pending/queued/running 三种状态逐个跑一遍。
 	for _, status := range []string{task.StatusPending, task.StatusQueued, task.StatusRunning} {
 		t.Run(status, func(t *testing.T) {
 			st := store.NewFileStore(t.TempDir() + "/tasks.json")
@@ -52,6 +53,7 @@ func TestDeleteTaskRejectsActiveTask(t *testing.T) {
 }
 
 func TestRecoverTasksMovesInterruptedActiveTasksToPending(t *testing.T) {
+	// 模拟上次进程中断后遗留在 running/queued 的任务，恢复时都应回到 pending。
 	st := store.NewFileStore(t.TempDir() + "/tasks.json")
 	svc := NewTaskService(st, NewExecutor(1, 1, nil))
 
@@ -102,6 +104,7 @@ func TestRecoverTasksMovesInterruptedActiveTasksToPending(t *testing.T) {
 }
 
 func TestRecoverTasksIsIdempotentWhenNoRunningTasksRemain(t *testing.T) {
+	// 验证恢复逻辑在没有中断任务时重复执行也不会继续污染已有错误信息。
 	st := store.NewFileStore(t.TempDir() + "/tasks.json")
 	svc := NewTaskService(st, NewExecutor(1, 1, nil))
 
@@ -130,6 +133,7 @@ func TestRecoverTasksIsIdempotentWhenNoRunningTasksRemain(t *testing.T) {
 }
 
 func TestHandleResultRequeuesTaskOnRetryableError(t *testing.T) {
+	// 首次失败但仍有重试次数时，任务应重新入队，而不是直接标记失败。
 	st := store.NewFileStore(t.TempDir() + "/tasks.json")
 	executor := &Executor{
 		taskCh: make(chan task.Task, 1),
@@ -196,6 +200,8 @@ func TestHandleResultRequeuesTaskOnRetryableError(t *testing.T) {
 }
 
 func TestHandleResultMarksFailedWhenRetryDispatchCannotProceed(t *testing.T) {
+	// 需要重试但 executor 无法继续接单时，任务应终止为 failed，
+	// 避免停在假活跃状态。
 	st := store.NewFileStore(t.TempDir() + "/tasks.json")
 	executor := NewExecutor(1, 1, nil)
 	svc := NewTaskService(st, executor)
@@ -247,6 +253,7 @@ func TestHandleResultMarksFailedWhenRetryDispatchCannotProceed(t *testing.T) {
 }
 
 func TestHandleResultMarksFailedWhenAttemptsExhausted(t *testing.T) {
+	// 验证任务达到最大重试次数后会直接进入 failed，而不是继续重排队。
 	st := store.NewFileStore(t.TempDir() + "/tasks.json")
 	executor := NewExecutor(1, 1, nil)
 	svc := NewTaskService(st, executor)
@@ -285,6 +292,7 @@ func TestHandleResultMarksFailedWhenAttemptsExhausted(t *testing.T) {
 }
 
 func TestResumePendingTasksSubmitsPendingTasks(t *testing.T) {
+	// 验证恢复 pending 任务时只会提交待派发任务，不会误提交其他状态。
 	st := store.NewFileStore(t.TempDir() + "/tasks.json")
 	executor := &Executor{
 		taskCh: make(chan task.Task, 2),
@@ -334,6 +342,7 @@ func TestResumePendingTasksSubmitsPendingTasks(t *testing.T) {
 }
 
 func TestResumePendingTasksMarksFailedWhenExecutorIsUnavailable(t *testing.T) {
+	// 验证 executor 不可用时，恢复中的 pending 任务会被标记为 failed 并保留上下文错误。
 	st := store.NewFileStore(t.TempDir() + "/tasks.json")
 	executor := NewExecutor(1, 1, nil)
 	svc := NewTaskService(st, executor)
@@ -366,7 +375,8 @@ func TestResumePendingTasksMarksFailedWhenExecutorIsUnavailable(t *testing.T) {
 	}
 }
 
-func TestRunTaskMarksReadyTaskPending(t *testing.T) {
+func TestSubmitTaskMarksReadyTaskPending(t *testing.T) {
+	// 验证 ready 任务提交执行请求后会切到 pending，并清空上一次执行遗留输出。
 	st := store.NewFileStore(t.TempDir() + "/tasks.json")
 	svc := NewTaskService(st, nil)
 
@@ -381,9 +391,9 @@ func TestRunTaskMarksReadyTaskPending(t *testing.T) {
 	}
 	seedTasks(t, st, []task.Task{original})
 
-	pendingTask, err := svc.RunTask(1)
+	pendingTask, err := svc.SubmitTask(1)
 	if err != nil {
-		t.Fatalf("RunTask() error = %v", err)
+		t.Fatalf("SubmitTask() error = %v", err)
 	}
 
 	tasks, err := st.Load()
@@ -410,5 +420,164 @@ func TestRunTaskMarksReadyTaskPending(t *testing.T) {
 	}
 	if pendingTask.Status != task.StatusPending {
 		t.Fatalf("returned status = %s, want %s", pendingTask.Status, task.StatusPending)
+	}
+}
+
+func TestSubmitTaskReturnsUnavailableWhenRuntimeCannotDispatch(t *testing.T) {
+	// 挂了 runtime dispatcher 的服务在 executor 不可用时应直接报不可用，
+	// 并保持任务为 ready。
+	st := store.NewFileStore(t.TempDir() + "/tasks.json")
+	executor := NewExecutor(1, 1, nil)
+	svc := NewTaskService(st, executor)
+	svc.SetPendingDispatchNotifier(func(int) {})
+
+	seedTasks(t, st, []task.Task{{
+		ID:          1,
+		Title:       "demo",
+		Status:      task.StatusReady,
+		Command:     "echo ok",
+		MaxAttempts: task.DefaultMaxAttempts,
+	}})
+
+	_, err := svc.SubmitTask(1)
+	if err == nil || !IsCode(err, ErrUnavailable) {
+		t.Fatalf("SubmitTask() error = %v, want unavailable", err)
+	}
+
+	tasks, loadErr := st.Load()
+	if loadErr != nil {
+		t.Fatalf("load tasks: %v", loadErr)
+	}
+
+	if tasks[0].Status != task.StatusReady {
+		t.Fatalf("status = %s, want %s", tasks[0].Status, task.StatusReady)
+	}
+}
+
+func TestSubmitTaskRejectsTaskAlreadyInActiveLifecycle(t *testing.T) {
+	// 验证已经处在活跃生命周期中的任务不能重复提交执行请求。
+	for _, status := range []string{task.StatusPending, task.StatusQueued, task.StatusRunning} {
+		t.Run(status, func(t *testing.T) {
+			st := store.NewFileStore(t.TempDir() + "/tasks.json")
+			svc := NewTaskService(st, nil)
+
+			seedTasks(t, st, []task.Task{{
+				ID:          1,
+				Title:       "demo",
+				Status:      status,
+				Command:     "echo ok",
+				MaxAttempts: task.DefaultMaxAttempts,
+			}})
+
+			_, err := svc.SubmitTask(1)
+			if err == nil || !strings.Contains(err.Error(), "already") {
+				t.Fatalf("SubmitTask() error = %v, want already-active rejection", err)
+			}
+
+			tasks, loadErr := st.Load()
+			if loadErr != nil {
+				t.Fatalf("load tasks: %v", loadErr)
+			}
+
+			if tasks[0].Status != status {
+				t.Fatalf("status after failed resubmit = %s, want %s", tasks[0].Status, status)
+			}
+		})
+	}
+}
+
+func TestDispatchPendingTaskLeavesTaskPendingWhenQueueIsFull(t *testing.T) {
+	// 验证派发时如果队列已满，任务会退回 pending 并记录排队失败原因。
+	st := store.NewFileStore(t.TempDir() + "/tasks.json")
+	executor := &Executor{
+		taskCh: make(chan task.Task),
+		state:  ExecutorRunning,
+	}
+	svc := NewTaskService(st, executor)
+
+	seedTasks(t, st, []task.Task{{
+		ID:          1,
+		Title:       "pending task",
+		Status:      task.StatusPending,
+		Command:     "echo ok",
+		MaxAttempts: task.DefaultMaxAttempts,
+	}})
+
+	current, result, err := svc.DispatchPendingTask(1)
+	if err != nil {
+		t.Fatalf("DispatchPendingTask() error = %v", err)
+	}
+
+	if result != DispatchPending {
+		t.Fatalf("dispatch result = %v, want %v", result, DispatchPending)
+	}
+	if current.Status != task.StatusPending {
+		t.Fatalf("returned status = %s, want %s", current.Status, task.StatusPending)
+	}
+	if !strings.Contains(current.ErrorMsg, ErrTaskQueueFull.Error()) {
+		t.Fatalf("error_msg = %q, want queue-full marker", current.ErrorMsg)
+	}
+
+	tasks, loadErr := st.Load()
+	if loadErr != nil {
+		t.Fatalf("load tasks: %v", loadErr)
+	}
+
+	if tasks[0].Status != task.StatusPending {
+		t.Fatalf("stored status = %s, want %s", tasks[0].Status, task.StatusPending)
+	}
+	if !strings.Contains(tasks[0].ErrorMsg, ErrTaskQueueFull.Error()) {
+		t.Fatalf("stored error_msg = %q, want queue-full marker", tasks[0].ErrorMsg)
+	}
+}
+
+func TestRecoverThenResumePendingTasksRequeuesInterruptedTask(t *testing.T) {
+	// 验证中断任务在 recover 后会在 resume 阶段重新入队继续执行。
+	st := store.NewFileStore(t.TempDir() + "/tasks.json")
+	executor := &Executor{
+		taskCh: make(chan task.Task, 1),
+		state:  ExecutorRunning,
+	}
+	svc := NewTaskService(st, executor)
+
+	seedTasks(t, st, []task.Task{{
+		ID:          1,
+		Title:       "interrupted task",
+		Status:      task.StatusRunning,
+		Command:     "echo ok",
+		Attempts:    1,
+		MaxAttempts: task.DefaultMaxAttempts,
+	}})
+
+	if err := svc.RecoverTasks(); err != nil {
+		t.Fatalf("RecoverTasks() error = %v", err)
+	}
+
+	if err := svc.ResumePendingTasks(); err != nil {
+		t.Fatalf("ResumePendingTasks() error = %v", err)
+	}
+
+	tasks, loadErr := st.Load()
+	if loadErr != nil {
+		t.Fatalf("load tasks: %v", loadErr)
+	}
+
+	if tasks[0].Status != task.StatusQueued {
+		t.Fatalf("stored status = %s, want %s", tasks[0].Status, task.StatusQueued)
+	}
+	if !strings.Contains(tasks[0].ErrorMsg, recoveredRunningMsg) {
+		t.Fatalf("error_msg = %q, want recovery marker preserved", tasks[0].ErrorMsg)
+	}
+
+	select {
+	case queued := <-executor.taskCh:
+		if queued.ID != 1 {
+			t.Fatalf("queued task id = %d, want 1", queued.ID)
+		}
+		if queued.Status != task.StatusQueued {
+			t.Fatalf("queued task status = %s, want %s", queued.Status, task.StatusQueued)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("expected recovered task to be requeued")
 	}
 }

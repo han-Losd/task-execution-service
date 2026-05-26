@@ -1,7 +1,6 @@
 package app
 
 import (
-	"todo/service"
 	"todo/task"
 )
 
@@ -11,8 +10,7 @@ type taskService interface {
 	ListTasks() ([]task.Task, error)
 	UpdateTask(id int, title, status, command string) (task.Task, error)
 	DeleteTask(id int) error
-	RunTask(id int) (task.Task, error)
-	DispatchPendingTask(id int) (task.Task, service.DispatchResult, error)
+	SubmitTask(id int) (task.Task, error)
 }
 
 type App struct {
@@ -43,15 +41,6 @@ func (a *App) DeleteTask(id int) error {
 	return a.service.DeleteTask(id)
 }
 
-func (a *App) RunTask(id int) (task.Task, error) {
-	if _, err := a.service.RunTask(id); err != nil {
-		return task.Task{}, err
-	}
-
-	dispatchedTask, _, err := a.service.DispatchPendingTask(id)
-	if err != nil {
-		return task.Task{}, err
-	}
-
-	return dispatchedTask, nil
+func (a *App) SubmitTask(id int) (task.Task, error) {
+	return a.service.SubmitTask(id)
 }

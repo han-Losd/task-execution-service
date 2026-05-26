@@ -8,6 +8,7 @@ const (
 	ErrInvalidArgument ErrorCode = "invalid_argument"
 	ErrNotFound        ErrorCode = "not_found"
 	ErrConflict        ErrorCode = "conflict"
+	ErrUnavailable     ErrorCode = "unavailable"
 )
 
 type Error struct {

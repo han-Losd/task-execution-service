@@ -141,8 +141,38 @@ func (e *Executor) Submit(t task.Task) error {
 	}
 }
 
+func (e *Executor) DispatchAvailability() error {
+	if e == nil {
+		return ErrExecutorNotStarted
+	}
+
+	e.mu.Lock()
+	defer e.mu.Unlock()
+
+	switch e.state {
+	case ExecutorCreated:
+		return ErrExecutorNotStarted
+	case ExecutorStopping:
+		return ErrExecutorStopping
+	case ExecutorStopped:
+		return ErrExecutorStopped
+	default:
+		return nil
+	}
+}
+
 func (e *Executor) Events() <-chan Event {
 	return e.eventCh
+}
+
+func (e *Executor) SetTaskTimeout(timeout time.Duration) {
+	if timeout <= 0 {
+		return
+	}
+
+	e.mu.Lock()
+	e.taskTimeout = timeout
+	e.mu.Unlock()
 }
 
 func (e *Executor) worker() {
