@@ -1,0 +1,38 @@
+services:
+  mysql:
+    image: mysql:8.4
+    restart: unless-stopped
+    environment:
+      MYSQL_DATABASE: todo
+      MYSQL_USER: todo_app
+      MYSQL_PASSWORD: todo_app_password
+      MYSQL_ROOT_PASSWORD: root_password
+    ports:
+      - "3306:3306"
+    volumes:
+      - mysql_data:/var/lib/mysql
+      - ./migrations:/docker-entrypoint-initdb.d:ro
+    healthcheck:
+      test: ["CMD", "mysqladmin", "ping", "-h", "127.0.0.1", "-u", "todo_app", "-ptodo_app_password"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+      start_period: 20s
+
+  app:
+    build:
+      context: .
+    restart: unless-stopped
+    depends_on:
+      mysql:
+        condition: service_healthy
+    environment:
+      TODO_STORE_BACKEND: mysql
+      TODO_MYSQL_DRIVER: mysql
+      TODO_MYSQL_DSN: todo_app:todo_app_password@tcp(mysql:3306)/todo?parseTime=true
+      TODO_SERVER_ADDR: 0.0.0.0:8080
+    ports:
+      - "8080:8080"
+
+volumes:
+  mysql_data:

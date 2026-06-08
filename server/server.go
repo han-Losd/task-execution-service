@@ -4,16 +4,21 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"strconv"
 	"strings"
+	"time"
 
 	"todo/app"
+	"todo/observability"
 	"todo/service"
 )
 
 type Handler struct {
-	app *app.App
+	app     *app.App
+	logger  *slog.Logger
+	metrics *observability.Metrics
 }
 
 type errorResponse struct {
@@ -32,9 +37,21 @@ type updateTaskRequest struct {
 }
 
 func New(appLayer *app.App) http.Handler {
-	handler := &Handler{app: appLayer}
+	return NewWithObservability(appLayer, slog.Default(), observability.NewMetrics())
+}
+
+func NewWithObservability(appLayer *app.App, logger *slog.Logger, metrics *observability.Metrics) http.Handler {
+	if logger == nil {
+		logger = slog.Default()
+	}
+	if metrics == nil {
+		metrics = observability.NewMetrics()
+	}
+
+	handler := &Handler{app: appLayer, logger: logger, metrics: metrics}
 
 	mux := http.NewServeMux()
+	mux.HandleFunc("GET /metrics", handler.metricsHandler)
 	mux.HandleFunc("GET /healthz", handler.healthz)
 	mux.HandleFunc("GET /tasks", handler.listTasks)
 	mux.HandleFunc("POST /tasks", handler.addTask)
@@ -42,11 +59,15 @@ func New(appLayer *app.App) http.Handler {
 	mux.HandleFunc("PATCH /tasks/{id}", handler.updateTask)
 	mux.HandleFunc("DELETE /tasks/{id}", handler.deleteTask)
 	mux.HandleFunc("POST /tasks/{id}/submit", handler.submitTask)
-	return mux
+	return observability.WithRequestTrace(handler.instrumentHTTP(mux))
 }
 
 func (h *Handler) healthz(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]string{"status": "ok"})
+}
+
+func (h *Handler) metricsHandler(w http.ResponseWriter, r *http.Request) {
+	h.metrics.Handler().ServeHTTP(w, r)
 }
 
 func (h *Handler) listTasks(w http.ResponseWriter, r *http.Request) {
@@ -194,4 +215,44 @@ func writeError(w http.ResponseWriter, statusCode int, err error) {
 	}
 
 	writeJSON(w, statusCode, errorResponse{Error: err.Error()})
+}
+
+type responseRecorder struct {
+	http.ResponseWriter
+	statusCode int
+}
+
+func (r *responseRecorder) WriteHeader(statusCode int) {
+	r.statusCode = statusCode
+	r.ResponseWriter.WriteHeader(statusCode)
+}
+
+func (h *Handler) instrumentHTTP(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		startedAt := time.Now()
+		recorder := &responseRecorder{
+			ResponseWriter: w,
+			statusCode:     http.StatusOK,
+		}
+
+		next.ServeHTTP(recorder, r)
+
+		route := r.Pattern
+		if route == "" {
+			route = r.URL.Path
+		}
+
+		duration := time.Since(startedAt)
+		h.metrics.RecordHTTPRequest(r.Method, route, recorder.statusCode, duration)
+		h.logger.Info(
+			"http request completed",
+			"method", r.Method,
+			"path", r.URL.Path,
+			"route", route,
+			"status_code", recorder.statusCode,
+			"duration_ms", duration.Milliseconds(),
+			"request_id", observability.RequestIDFromContext(r.Context()),
+			"trace_id", observability.TraceIDFromContext(r.Context()),
+		)
+	})
 }

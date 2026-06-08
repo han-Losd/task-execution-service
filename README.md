@@ -21,9 +21,11 @@
 - 提供长运行的 `serve` 入口，负责 runtime ownership
 - `serve` 之外的 CLI 命令通过 HTTP control plane 与服务交互
 - 用明确的状态机管理任务生命周期
+- 提供可配置的 worker pool，用于并发执行任务
 - 支持按配置上限进行失败重试
 - 服务重启后可以恢复中断任务
 - 提供 runtime 配置、结构化日志，以及 `GET /healthz` 健康检查
+- 提供基础 metrics 暴露与 request/trace id 透传
 - 用 service tests 和 integration tests 验证生命周期行为
 
 ## 核心流程
@@ -51,7 +53,7 @@ CLI / HTTP request
 ├── store/           # file-backed store
 ├── task/            # 任务模型与状态定义
 ├── main.go          # CLI 入口
-└── main_runtime.go  # serve runtime、事件循环、恢复与调度
+└── runtime/         # serve runtime、事件循环、恢复与调度
 ```
 
 ## 任务生命周期
@@ -79,9 +81,12 @@ ready -> pending -> queued -> running -> succeeded/failed
 
 - 通过 `data/serve.lock` 保证单实例本地 runtime lock
 - 对 `data/tasks.json` 采用原子文件写入
+- 内置 worker pool，支持多个 worker 并发消费 executor queue
 - 支持配置 worker 数量、queue 大小、task timeout、retry limit、pending dispatch 时序
 - 通过 `slog` 输出结构化 runtime 日志
 - 提供 `GET /healthz` 健康检查接口
+- 提供 `GET /metrics` Prometheus 文本格式指标
+- 每个 HTTP 请求都会返回 `X-Request-Id` / `X-Trace-Id`
 
 ## 命令
 
@@ -127,6 +132,7 @@ go run . get 1
 
 ```bash
 curl http://127.0.0.1:8080/healthz
+curl http://127.0.0.1:8080/metrics
 ```
 
 ## 配置
@@ -139,8 +145,8 @@ curl http://127.0.0.1:8080/healthz
 | `TODO_TASKS_FILE` | 任务持久化文件路径 | `data/tasks.json` |
 | `TODO_SERVE_LOCK_FILE` | 单实例运行锁文件路径 | `data/serve.lock` |
 | `TODO_DEFAULT_MAX_ATTEMPTS` | 新任务默认重试上限 | `3` |
-| `TODO_WORKER_COUNT` | executor worker 数量 | `1` |
-| `TODO_QUEUE_SIZE` | executor queue 大小 | `10` |
+| `TODO_WORKER_COUNT` | executor worker 数量 | `2` |
+| `TODO_QUEUE_SIZE` | executor queue 大小 | `8` |
 | `TODO_TASK_TIMEOUT` | 单个任务的执行超时 | `30s` |
 | `TODO_PENDING_DISPATCH_POLL_INTERVAL` | pending 派发重试轮询间隔 | `300ms` |
 | `TODO_PENDING_DISPATCH_TIMEOUT` | 任务在 pending 状态等待派发的最大时长 | `6s` |
@@ -176,7 +182,77 @@ go test ./...
 ## 文档
 
 - [项目历史记录](./docs/history.md)
+- [MySQL store 草案](./docs/mysql.md)
 - `docs/reference/`：保留的早期参考笔记，不作为当前版本的权威说明
+
+## Migration
+
+当前仓库先使用朴素的 SQL migration 文件记录 schema。
+
+初始化 MySQL `tasks` 表：
+
+```bash
+mysql -u <user> -p <database> < migrations/001_create_tasks_table.sql
+```
+
+## MySQL Runbook
+
+本地走 MySQL backend 的最小步骤：
+
+1. 启动本机 MySQL 服务
+2. 创建数据库与应用用户
+3. 执行 `migrations/001_create_tasks_table.sql`
+4. 从 `.env.mysql.local.example` 复制出 `.env.mysql.local`
+5. 在 `.env.mysql.local` 里填写真实 `TODO_MYSQL_DSN`
+6. 执行 `./scripts/run-mysql.sh`
+
+如果要跑 `MySQLStore` 测试，可以设置：
+
+```bash
+export TODO_MYSQL_TEST_DSN='todo_app:your-password@tcp(127.0.0.1:3306)/todo?parseTime=true'
+go test ./store
+```
+
+## Docker
+
+如果你想把本地 MySQL 和服务一起拉起来，最简单的方式是：
+
+```bash
+docker compose up --build
+```
+
+默认行为：
+
+- `mysql` 服务会自动创建 `todo` 数据库
+- 会创建应用用户 `todo_app`
+- `migrations/001_create_tasks_table.sql` 会在 MySQL 首次初始化时自动执行
+- `app` 服务会自动使用 MySQL backend 启动
+
+默认访问地址：
+
+- API: `http://127.0.0.1:8080`
+- healthz: `http://127.0.0.1:8080/healthz`
+- metrics: `http://127.0.0.1:8080/metrics`
+- MySQL: `127.0.0.1:3306`
+
+默认 compose 凭据：
+
+- database: `todo`
+- user: `todo_app`
+- password: `todo_app_password`
+
+常用命令：
+
+```bash
+docker compose up --build
+docker compose down
+docker compose down -v
+```
+
+说明：
+
+- `docker compose down -v` 会连同 MySQL 数据卷一起删除，适合重置本地环境
+- `migrations/` 挂载到了 MySQL 的 `/docker-entrypoint-initdb.d`，只会在新数据卷首次初始化时执行
 
 ## 当前范围
 

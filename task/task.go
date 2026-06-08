@@ -1,5 +1,7 @@
 package task
 
+import "time"
+
 const (
 	StatusReady = "ready"
 	// StatusPending 表示执行请求已经被接受并持久化，
@@ -14,14 +16,16 @@ const (
 var DefaultMaxAttempts = 3
 
 type Task struct {
-	ID          int    `json:"id"`
-	Title       string `json:"title"`
-	Status      string `json:"status"`
-	Command     string `json:"command"`
-	Output      string `json:"output"`
-	ErrorMsg    string `json:"error_msg"`
-	Attempts    int    `json:"attempts"`
-	MaxAttempts int    `json:"max_attempts"`
+	ID          int       `json:"id"`
+	Title       string    `json:"title"`
+	Status      string    `json:"status"`
+	Command     string    `json:"command"`
+	Output      string    `json:"output"`
+	ErrorMsg    string    `json:"error_msg"`
+	Attempts    int       `json:"attempts"`
+	MaxAttempts int       `json:"max_attempts"`
+	CreatedAt   time.Time `json:"created_at"`
+	UpdatedAt   time.Time `json:"updated_at"`
 }
 
 func IsValidStatus(status string) bool {

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 
 	"todo/app"
@@ -62,6 +63,13 @@ func TestHealthz(t *testing.T) {
 
 	if body["status"] != "ok" {
 		t.Fatalf("body = %#v, want status ok", body)
+	}
+
+	if rec.Header().Get("X-Request-Id") == "" {
+		t.Fatal("missing X-Request-Id header")
+	}
+	if rec.Header().Get("X-Trace-Id") == "" {
+		t.Fatal("missing X-Trace-Id header")
 	}
 }
 
@@ -203,6 +211,29 @@ func TestDeleteTaskReturnsNoContent(t *testing.T) {
 
 	if rec.Code != http.StatusNoContent {
 		t.Fatalf("status = %d, want %d", rec.Code, http.StatusNoContent)
+	}
+}
+
+func TestMetricsEndpointIncludesHTTPSeries(t *testing.T) {
+	st := store.NewFileStore(t.TempDir() + "/tasks.json")
+	svc := service.NewTaskService(st, nil)
+	handler := New(app.New(svc))
+
+	firstReq := httptest.NewRequest(http.MethodGet, "/healthz", nil)
+	firstRec := httptest.NewRecorder()
+	handler.ServeHTTP(firstRec, firstReq)
+
+	req := httptest.NewRequest(http.MethodGet, "/metrics", nil)
+	rec := httptest.NewRecorder()
+	handler.ServeHTTP(rec, req)
+
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d, want %d", rec.Code, http.StatusOK)
+	}
+
+	body := rec.Body.String()
+	if !strings.Contains(body, "todo_http_requests_total") {
+		t.Fatalf("metrics body = %q, want todo_http_requests_total", body)
 	}
 }
 

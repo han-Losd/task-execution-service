@@ -23,6 +23,9 @@ func TestLoadConfigUsesDefaults(t *testing.T) {
 	if cfg.ServerAddr != defaultServerAddr {
 		t.Fatalf("ServerAddr = %q, want %q", cfg.ServerAddr, defaultServerAddr)
 	}
+	if cfg.StoreBackend != defaultStoreBackend {
+		t.Fatalf("StoreBackend = %q, want %q", cfg.StoreBackend, defaultStoreBackend)
+	}
 	if cfg.DefaultMaxAttempts != restoreDefaultMaxAttempts {
 		t.Fatalf("DefaultMaxAttempts = %d, want %d", cfg.DefaultMaxAttempts, restoreDefaultMaxAttempts)
 	}
@@ -42,8 +45,11 @@ func TestLoadConfigOverridesEnvironment(t *testing.T) {
 	})
 
 	t.Setenv("TODO_SERVER_ADDR", "127.0.0.1:9090")
+	t.Setenv("TODO_STORE_BACKEND", "mysql")
 	t.Setenv("TODO_TASKS_FILE", "tmp/tasks.json")
 	t.Setenv("TODO_SERVE_LOCK_FILE", "tmp/serve.lock")
+	t.Setenv("TODO_MYSQL_DRIVER", "mysql")
+	t.Setenv("TODO_MYSQL_DSN", "user:pass@tcp(localhost:3306)/todo")
 	t.Setenv("TODO_DEFAULT_MAX_ATTEMPTS", "7")
 	t.Setenv("TODO_WORKER_COUNT", "3")
 	t.Setenv("TODO_QUEUE_SIZE", "12")
@@ -61,8 +67,17 @@ func TestLoadConfigOverridesEnvironment(t *testing.T) {
 	if cfg.ServerAddr != "127.0.0.1:9090" {
 		t.Fatalf("ServerAddr = %q, want override", cfg.ServerAddr)
 	}
+	if cfg.StoreBackend != "mysql" {
+		t.Fatalf("StoreBackend = %q, want mysql", cfg.StoreBackend)
+	}
 	if cfg.TasksFilePath != "tmp/tasks.json" {
 		t.Fatalf("TasksFilePath = %q, want override", cfg.TasksFilePath)
+	}
+	if cfg.MySQLDriver != "mysql" {
+		t.Fatalf("MySQLDriver = %q, want mysql", cfg.MySQLDriver)
+	}
+	if cfg.MySQLDSN != "user:pass@tcp(localhost:3306)/todo" {
+		t.Fatalf("MySQLDSN = %q, want override", cfg.MySQLDSN)
 	}
 	if cfg.ServeLockFilePath != "tmp/serve.lock" {
 		t.Fatalf("ServeLockFilePath = %q, want override", cfg.ServeLockFilePath)
@@ -124,8 +139,11 @@ func TestMain(m *testing.M) {
 	// 在整个测试包启动前清空相关环境变量，避免本机环境污染配置测试。
 	for _, envKey := range []string{
 		"TODO_SERVER_ADDR",
+		"TODO_STORE_BACKEND",
 		"TODO_TASKS_FILE",
 		"TODO_SERVE_LOCK_FILE",
+		"TODO_MYSQL_DRIVER",
+		"TODO_MYSQL_DSN",
 		"TODO_DEFAULT_MAX_ATTEMPTS",
 		"TODO_WORKER_COUNT",
 		"TODO_QUEUE_SIZE",

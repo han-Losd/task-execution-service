@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"sync"
+	"time"
 
 	"todo/task"
 )
@@ -15,8 +16,354 @@ type Store struct {
 	mu   sync.Mutex
 }
 
+type PendingPatch struct {
+	ClearOutput   bool
+	ClearError    bool
+	ResetAttempts bool
+	ErrorMsg      string
+	AppendError   bool
+}
+
 func NewFileStore(path string) *Store {
 	return &Store{path: path}
+}
+
+func (s *Store) Create(newTask task.Task) (task.Task, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	if err := s.ensure(); err != nil {
+		return task.Task{}, err
+	}
+
+	tasks, err := s.loadUnlocked()
+	if err != nil {
+		return task.Task{}, err
+	}
+
+	now := time.Now().UTC()
+	newTask.ID = nextID(tasks)
+	if newTask.CreatedAt.IsZero() {
+		newTask.CreatedAt = now
+	}
+	newTask.UpdatedAt = now
+	tasks = append(tasks, newTask)
+
+	if err := s.writeUnlocked(tasks); err != nil {
+		return task.Task{}, err
+	}
+
+	return newTask, nil
+}
+
+func (s *Store) List() ([]task.Task, error) {
+	return s.Load()
+}
+
+func (s *Store) GetByID(id int) (task.Task, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	if err := s.ensure(); err != nil {
+		return task.Task{}, err
+	}
+
+	tasks, err := s.loadUnlocked()
+	if err != nil {
+		return task.Task{}, err
+	}
+
+	for _, current := range tasks {
+		if current.ID == id {
+			return current, nil
+		}
+	}
+
+	return task.Task{}, ErrTaskNotFound
+}
+
+func (s *Store) UpdateTask(updated task.Task) (task.Task, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	if err := s.ensure(); err != nil {
+		return task.Task{}, err
+	}
+
+	tasks, err := s.loadUnlocked()
+	if err != nil {
+		return task.Task{}, err
+	}
+
+	for i := range tasks {
+		if tasks[i].ID != updated.ID {
+			continue
+		}
+
+		if updated.CreatedAt.IsZero() {
+			updated.CreatedAt = tasks[i].CreatedAt
+		}
+		updated.UpdatedAt = time.Now().UTC()
+		tasks[i] = updated
+		if err := s.writeUnlocked(tasks); err != nil {
+			return task.Task{}, err
+		}
+
+		return updated, nil
+	}
+
+	return task.Task{}, ErrTaskNotFound
+}
+
+func (s *Store) Delete(id int) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	if err := s.ensure(); err != nil {
+		return err
+	}
+
+	tasks, err := s.loadUnlocked()
+	if err != nil {
+		return err
+	}
+
+	for i := range tasks {
+		if tasks[i].ID != id {
+			continue
+		}
+
+		tasks = append(tasks[:i], tasks[i+1:]...)
+		return s.writeUnlocked(tasks)
+	}
+
+	return ErrTaskNotFound
+}
+
+func (s *Store) ListPending() ([]task.Task, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	if err := s.ensure(); err != nil {
+		return nil, err
+	}
+
+	tasks, err := s.loadUnlocked()
+	if err != nil {
+		return nil, err
+	}
+
+	pending := make([]task.Task, 0)
+	for _, current := range tasks {
+		if current.Status == task.StatusPending {
+			pending = append(pending, current)
+		}
+	}
+
+	return pending, nil
+}
+
+func (s *Store) RecoverInterruptedTasks() error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	if err := s.ensure(); err != nil {
+		return err
+	}
+
+	tasks, err := s.loadUnlocked()
+	if err != nil {
+		return err
+	}
+
+	for i := range tasks {
+		task.ApplyRetryDefaults(&tasks[i])
+
+		if tasks[i].Status != task.StatusQueued && tasks[i].Status != task.StatusRunning {
+			continue
+		}
+
+		tasks[i].Status = task.StatusPending
+		tasks[i].UpdatedAt = time.Now().UTC()
+		if tasks[i].ErrorMsg == "" {
+			tasks[i].ErrorMsg = "recovered from interrupted execution"
+		} else {
+			tasks[i].ErrorMsg = fmt.Sprintf("%s; %s", tasks[i].ErrorMsg, "recovered from interrupted execution")
+		}
+	}
+
+	return s.writeUnlocked(tasks)
+}
+
+func (s *Store) MarkPending(id int, fromStatus string, patch PendingPatch) (task.Task, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	if err := s.ensure(); err != nil {
+		return task.Task{}, err
+	}
+
+	tasks, err := s.loadUnlocked()
+	if err != nil {
+		return task.Task{}, err
+	}
+
+	for i := range tasks {
+		if tasks[i].ID != id {
+			continue
+		}
+
+		if tasks[i].Status != fromStatus {
+			return task.Task{}, ErrStatusConflict
+		}
+
+		tasks[i].Status = task.StatusPending
+		tasks[i].UpdatedAt = time.Now().UTC()
+		if patch.ResetAttempts {
+			tasks[i].Attempts = 0
+		}
+		if patch.ClearOutput {
+			tasks[i].Output = ""
+		}
+		if patch.ClearError {
+			tasks[i].ErrorMsg = ""
+		}
+		if patch.ErrorMsg != "" {
+			if patch.AppendError && tasks[i].ErrorMsg != "" {
+				tasks[i].ErrorMsg = fmt.Sprintf("%s; %s", tasks[i].ErrorMsg, patch.ErrorMsg)
+			} else {
+				tasks[i].ErrorMsg = patch.ErrorMsg
+			}
+		}
+
+		if err := s.writeUnlocked(tasks); err != nil {
+			return task.Task{}, err
+		}
+
+		return tasks[i], nil
+	}
+
+	return task.Task{}, ErrTaskNotFound
+}
+
+func (s *Store) MarkQueued(id int) (task.Task, error) {
+	return s.updateStatus(id, task.StatusPending, task.StatusQueued)
+}
+
+func (s *Store) MarkRunning(id int) (task.Task, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	if err := s.ensure(); err != nil {
+		return task.Task{}, err
+	}
+
+	tasks, err := s.loadUnlocked()
+	if err != nil {
+		return task.Task{}, err
+	}
+
+	for i := range tasks {
+		if tasks[i].ID != id {
+			continue
+		}
+
+		if tasks[i].Status != task.StatusQueued {
+			return task.Task{}, ErrStatusConflict
+		}
+
+		task.ApplyRetryDefaults(&tasks[i])
+		tasks[i].Status = task.StatusRunning
+		tasks[i].Attempts++
+		tasks[i].UpdatedAt = time.Now().UTC()
+
+		if err := s.writeUnlocked(tasks); err != nil {
+			return task.Task{}, err
+		}
+
+		return tasks[i], nil
+	}
+
+	return task.Task{}, ErrTaskNotFound
+}
+
+func (s *Store) MarkFailed(id int, fromStatus, reason string) (task.Task, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	if err := s.ensure(); err != nil {
+		return task.Task{}, err
+	}
+
+	tasks, err := s.loadUnlocked()
+	if err != nil {
+		return task.Task{}, err
+	}
+
+	for i := range tasks {
+		if tasks[i].ID != id {
+			continue
+		}
+
+		if tasks[i].Status != fromStatus {
+			return task.Task{}, ErrStatusConflict
+		}
+
+		tasks[i].Status = task.StatusFailed
+		tasks[i].UpdatedAt = time.Now().UTC()
+		if reason != "" {
+			if tasks[i].ErrorMsg == "" {
+				tasks[i].ErrorMsg = reason
+			} else {
+				tasks[i].ErrorMsg = fmt.Sprintf("%s; %s", tasks[i].ErrorMsg, reason)
+			}
+		}
+
+		if err := s.writeUnlocked(tasks); err != nil {
+			return task.Task{}, err
+		}
+
+		return tasks[i], nil
+	}
+
+	return task.Task{}, ErrTaskNotFound
+}
+
+func (s *Store) CompleteTask(id int, nextStatus, output, errorMsg string) (task.Task, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	if err := s.ensure(); err != nil {
+		return task.Task{}, err
+	}
+
+	tasks, err := s.loadUnlocked()
+	if err != nil {
+		return task.Task{}, err
+	}
+
+	for i := range tasks {
+		if tasks[i].ID != id {
+			continue
+		}
+
+		if tasks[i].Status != task.StatusRunning {
+			return task.Task{}, ErrStatusConflict
+		}
+
+		tasks[i].Status = nextStatus
+		tasks[i].Output = output
+		tasks[i].ErrorMsg = errorMsg
+		tasks[i].UpdatedAt = time.Now().UTC()
+
+		if err := s.writeUnlocked(tasks); err != nil {
+			return task.Task{}, err
+		}
+
+		return tasks[i], nil
+	}
+
+	return task.Task{}, ErrTaskNotFound
 }
 
 func (s *Store) Load() ([]task.Task, error) {
@@ -134,4 +481,49 @@ func (s *Store) ensure() error {
 	}
 
 	return nil
+}
+
+func (s *Store) updateStatus(id int, fromStatus, toStatus string) (task.Task, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	if err := s.ensure(); err != nil {
+		return task.Task{}, err
+	}
+
+	tasks, err := s.loadUnlocked()
+	if err != nil {
+		return task.Task{}, err
+	}
+
+	for i := range tasks {
+		if tasks[i].ID != id {
+			continue
+		}
+
+		if tasks[i].Status != fromStatus {
+			return task.Task{}, ErrStatusConflict
+		}
+
+		tasks[i].Status = toStatus
+		tasks[i].UpdatedAt = time.Now().UTC()
+		if err := s.writeUnlocked(tasks); err != nil {
+			return task.Task{}, err
+		}
+
+		return tasks[i], nil
+	}
+
+	return task.Task{}, ErrTaskNotFound
+}
+
+func nextID(tasks []task.Task) int {
+	maxID := 0
+	for _, current := range tasks {
+		if current.ID > maxID {
+			maxID = current.ID
+		}
+	}
+
+	return maxID + 1
 }

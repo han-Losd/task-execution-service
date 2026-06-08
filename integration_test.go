@@ -17,6 +17,7 @@ import (
 	"todo/app"
 	"todo/client"
 	"todo/runner"
+	todoruntime "todo/runtime"
 	"todo/server"
 	"todo/service"
 	"todo/store"
@@ -42,12 +43,12 @@ func newTestRuntime(t *testing.T) *testRuntime {
 	exec := service.NewExecutor(1, 10, runner.NewShellRunner())
 	exec.SetTaskTimeout(2 * time.Second)
 	svc := service.NewTaskService(st, exec)
-	dispatcher := newPendingDispatcher(svc, Config{
+	pendingCoordinator := todoruntime.NewPendingCoordinator(svc, todoruntime.Config{
 		QueueSize:                   10,
 		PendingDispatchPollInterval: 25 * time.Millisecond,
 		PendingDispatchTimeout:      2 * time.Second,
 	}, slog.New(slog.NewTextHandler(io.Discard, nil)))
-	svc.SetPendingDispatchNotifier(dispatcher.Enqueue)
+	svc.SetPendingDispatchNotifier(pendingCoordinator.Enqueue)
 	handler := server.New(app.New(svc))
 	httpClient := &http.Client{
 		Transport: handlerRoundTripper{handler: handler},
@@ -55,7 +56,7 @@ func newTestRuntime(t *testing.T) *testRuntime {
 
 	ctx, cancel := context.WithCancel(context.Background())
 	exec.Start(ctx)
-	go dispatcher.Run(ctx)
+	go pendingCoordinator.Run(ctx)
 
 	rt := &testRuntime{
 		store:    st,

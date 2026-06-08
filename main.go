@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"todo/client"
+	todoruntime "todo/runtime"
 	"todo/task"
 )
 
@@ -32,7 +33,7 @@ func main() {
 
 	switch command {
 	case "serve":
-		err = runServe(context.Background(), cfg)
+		err = todoruntime.RunServe(context.Background(), runtimeConfig(cfg))
 	case "add":
 		err = addTask(apiClient, args)
 	case "list":
@@ -215,6 +216,23 @@ func usage() {
 
 func newAPIClient(cfg Config) *client.Client {
 	return client.NewWithHTTPClient(controlBaseURL(cfg), newHTTPClient(cfg))
+}
+
+func runtimeConfig(cfg Config) todoruntime.Config {
+	return todoruntime.Config{
+		StoreBackend:                cfg.StoreBackend,
+		ServerAddr:                  cfg.ServerAddr,
+		TasksFilePath:               cfg.TasksFilePath,
+		ServeLockFilePath:           cfg.ServeLockFilePath,
+		MySQLDriver:                 cfg.MySQLDriver,
+		MySQLDSN:                    cfg.MySQLDSN,
+		WorkerCount:                 cfg.WorkerCount,
+		QueueSize:                   cfg.QueueSize,
+		TaskTimeout:                 cfg.TaskTimeout,
+		PendingDispatchPollInterval: cfg.PendingDispatchPollInterval,
+		PendingDispatchTimeout:      cfg.PendingDispatchTimeout,
+		ShutdownTimeout:             cfg.ShutdownTimeout,
+	}
 }
 
 func printTask(current task.Task) {

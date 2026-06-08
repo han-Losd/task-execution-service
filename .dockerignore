@@ -1,0 +1,10 @@
+.git
+.agents
+.codex
+data/serve.lock
+data/tasks.json
+.env.mysql.local
+todo
+coverage.out
+*.out
+*.test
