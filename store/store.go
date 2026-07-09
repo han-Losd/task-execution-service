@@ -329,7 +329,7 @@ func (s *Store) MarkFailed(id int, fromStatus, reason string) (task.Task, error)
 	return task.Task{}, ErrTaskNotFound
 }
 
-func (s *Store) CompleteTask(id int, nextStatus, output, errorMsg string) (task.Task, error) {
+func (s *Store) CompleteTask(id int, nextStatus, output, errorMsg, resultPath string, finishedAt *time.Time) (task.Task, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
@@ -354,6 +354,8 @@ func (s *Store) CompleteTask(id int, nextStatus, output, errorMsg string) (task.
 		tasks[i].Status = nextStatus
 		tasks[i].Output = output
 		tasks[i].ErrorMsg = errorMsg
+		tasks[i].ResultPath = resultPath
+		tasks[i].FinishedAt = finishedAt
 		tasks[i].UpdatedAt = time.Now().UTC()
 
 		if err := s.writeUnlocked(tasks); err != nil {

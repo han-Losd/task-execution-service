@@ -92,7 +92,8 @@ func TestMySQLStoreStatusTransitions(t *testing.T) {
 		t.Fatalf("MarkRunning() attempts = %d, want 1", running.Attempts)
 	}
 
-	succeeded, err := st.CompleteTask(created.ID, task.StatusSucceeded, "ok", "")
+	finishedAt := time.Now().UTC()
+	succeeded, err := st.CompleteTask(created.ID, task.StatusSucceeded, "ok", "", "", &finishedAt)
 	if err != nil {
 		t.Fatalf("CompleteTask() error = %v", err)
 	}

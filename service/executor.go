@@ -32,10 +32,11 @@ var (
 )
 
 type Event struct {
-	Type     string
-	TaskID   int
-	Output   string
-	ErrorMsg string
+	Type       string
+	TaskID     int
+	Output     string
+	ErrorMsg   string
+	ResultPath string
 }
 
 type Executor struct {
@@ -185,13 +186,14 @@ func (e *Executor) worker() {
 		}
 
 		taskCtx, cancel := context.WithTimeout(context.Background(), e.taskTimeout)
-		output, err := e.runner.RunCommand(taskCtx, taskToRun.Command)
+		resultData, err := e.runner.RunTask(taskCtx, taskToRun.ID, taskToRun.Type, taskToRun.Command)
 		cancel()
 
 		result := Event{
-			Type:   EventResult,
-			TaskID: taskToRun.ID,
-			Output: output,
+			Type:       EventResult,
+			TaskID:     taskToRun.ID,
+			Output:     resultData.Output,
+			ResultPath: resultData.ResultPath,
 		}
 		if err != nil {
 			result.ErrorMsg = err.Error()

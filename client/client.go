@@ -25,6 +25,11 @@ type createTaskRequest struct {
 	Command string `json:"command"`
 }
 
+type createTasksExportRequest struct {
+	Title      string `json:"title"`
+	AutoSubmit bool   `json:"auto_submit"`
+}
+
 type updateTaskRequest struct {
 	Title   string `json:"title"`
 	Status  string `json:"status"`
@@ -51,6 +56,18 @@ func (c *Client) AddTask(title, command string) (task.Task, error) {
 	if err := c.doJSON(http.MethodPost, "/tasks", createTaskRequest{
 		Title:   title,
 		Command: command,
+	}, &created); err != nil {
+		return task.Task{}, err
+	}
+
+	return created, nil
+}
+
+func (c *Client) CreateTasksExport(title string, autoSubmit bool) (task.Task, error) {
+	var created task.Task
+	if err := c.doJSON(http.MethodPost, "/exports/tasks", createTasksExportRequest{
+		Title:      title,
+		AutoSubmit: autoSubmit,
 	}, &created); err != nil {
 		return task.Task{}, err
 	}

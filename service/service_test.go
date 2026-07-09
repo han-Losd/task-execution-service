@@ -52,6 +52,41 @@ func TestDeleteTaskRejectsActiveTask(t *testing.T) {
 	}
 }
 
+func TestCreateTasksExportCreatesReadyTaskByDefault(t *testing.T) {
+	st := store.NewFileStore(t.TempDir() + "/tasks.json")
+	svc := NewTaskService(st, NewExecutor(1, 1, nil))
+
+	created, err := svc.CreateTasksExport("daily export", false)
+	if err != nil {
+		t.Fatalf("CreateTasksExport() error = %v", err)
+	}
+
+	if created.Type != task.TaskTypeExportTasks {
+		t.Fatalf("type = %s, want %s", created.Type, task.TaskTypeExportTasks)
+	}
+	if created.Status != task.StatusReady {
+		t.Fatalf("status = %s, want %s", created.Status, task.StatusReady)
+	}
+}
+
+func TestCreateTasksExportAutoSubmitsWhenRequested(t *testing.T) {
+	st := store.NewFileStore(t.TempDir() + "/tasks.json")
+	executor := NewExecutor(1, 1, nil)
+	svc := NewTaskService(st, executor)
+
+	created, err := svc.CreateTasksExport("daily export", true)
+	if err != nil {
+		t.Fatalf("CreateTasksExport() error = %v", err)
+	}
+
+	if created.Type != task.TaskTypeExportTasks {
+		t.Fatalf("type = %s, want %s", created.Type, task.TaskTypeExportTasks)
+	}
+	if created.Status != task.StatusPending {
+		t.Fatalf("status = %s, want %s", created.Status, task.StatusPending)
+	}
+}
+
 func TestRecoverTasksMovesInterruptedActiveTasksToPending(t *testing.T) {
 	// 模拟上次进程中断后遗留在 running/queued 的任务，恢复时都应回到 pending。
 	st := store.NewFileStore(t.TempDir() + "/tasks.json")

@@ -26,6 +26,7 @@ type Config struct {
 	ServeLockFilePath           string
 	MySQLDriver                 string
 	MySQLDSN                    string
+	ExportsDir                  string
 	WorkerCount                 int
 	QueueSize                   int
 	TaskTimeout                 time.Duration
@@ -128,7 +129,7 @@ func newServeRuntime(cfg Config, logger *slog.Logger, metrics *observability.Met
 		return nil, nil, nil, err
 	}
 
-	commandRunner := runner.NewShellRunner()
+	commandRunner := runner.NewTaskRunner(taskStore, cfg.ExportsDir)
 	executor := service.NewExecutor(cfg.WorkerCount, cfg.QueueSize, commandRunner)
 	executor.SetTaskTimeout(cfg.TaskTimeout)
 

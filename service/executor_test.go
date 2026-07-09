@@ -5,6 +5,7 @@ import (
 	"testing"
 	"time"
 
+	"todo/runner"
 	"todo/task"
 )
 
@@ -20,7 +21,7 @@ func newBlockingRunner() *blockingRunner {
 	}
 }
 
-func (r *blockingRunner) RunCommand(ctx context.Context, command string) (string, error) {
+func (r *blockingRunner) RunTask(ctx context.Context, taskID int, taskType, command string) (runner.Result, error) {
 	select {
 	case <-r.started:
 	default:
@@ -29,9 +30,9 @@ func (r *blockingRunner) RunCommand(ctx context.Context, command string) (string
 
 	select {
 	case <-r.release:
-		return "done", nil
+		return runner.Result{Output: "done"}, nil
 	case <-ctx.Done():
-		return "", ctx.Err()
+		return runner.Result{}, ctx.Err()
 	}
 }
 
