@@ -16,7 +16,7 @@ import (
 
 func TestListTasks(t *testing.T) {
 	// 验证列表接口会返回已有任务，并给出 200 状态码。
-	st := store.NewFileStore(t.TempDir() + "/tasks.json")
+	st := store.NewMemoryStore()
 	svc := service.NewTaskService(st, nil)
 	seedServerTasks(t, st, []task.Task{{
 		ID:          1,
@@ -75,7 +75,7 @@ func TestHealthz(t *testing.T) {
 
 func TestAddTask(t *testing.T) {
 	// 验证新增任务接口会创建 ready 状态的任务并返回 201。
-	st := store.NewFileStore(t.TempDir() + "/tasks.json")
+	st := store.NewMemoryStore()
 	svc := service.NewTaskService(st, nil)
 
 	req := httptest.NewRequest(http.MethodPost, "/tasks", bytes.NewBufferString(`{"title":"demo","command":"echo ok"}`))
@@ -100,7 +100,7 @@ func TestAddTask(t *testing.T) {
 
 func TestGetTaskReturnsNotFound(t *testing.T) {
 	// 验证请求不存在的任务时，服务端会返回 404。
-	st := store.NewFileStore(t.TempDir() + "/tasks.json")
+	st := store.NewMemoryStore()
 	svc := service.NewTaskService(st, nil)
 
 	req := httptest.NewRequest(http.MethodGet, "/tasks/9", nil)
@@ -115,7 +115,7 @@ func TestGetTaskReturnsNotFound(t *testing.T) {
 
 func TestSubmitTaskDispatchesImmediately(t *testing.T) {
 	// 验证提交执行请求接口会返回“已接受”的 pending 状态。
-	st := store.NewFileStore(t.TempDir() + "/tasks.json")
+	st := store.NewMemoryStore()
 	svc := service.NewTaskService(st, nil)
 	seedServerTasks(t, st, []task.Task{{
 		ID:          1,
@@ -146,7 +146,7 @@ func TestSubmitTaskDispatchesImmediately(t *testing.T) {
 
 func TestSubmitTaskReturnsConflictForTerminalTask(t *testing.T) {
 	// 验证终态任务再次提交执行请求时，服务端会返回冲突状态。
-	st := store.NewFileStore(t.TempDir() + "/tasks.json")
+	st := store.NewMemoryStore()
 	svc := service.NewTaskService(st, nil)
 	seedServerTasks(t, st, []task.Task{{
 		ID:          1,
@@ -170,7 +170,7 @@ func TestSubmitTaskReturnsConflictForTerminalTask(t *testing.T) {
 func TestSubmitTaskReturnsServiceUnavailableWhenExecutorCannotAcceptWork(t *testing.T) {
 	// 挂了 runtime dispatcher 的服务在 executor 不可用时应返回 503，
 	// 而不是把任务推进到 pending。
-	st := store.NewFileStore(t.TempDir() + "/tasks.json")
+	st := store.NewMemoryStore()
 	executor := service.NewExecutor(1, 1, nil)
 	svc := service.NewTaskService(st, executor)
 	svc.SetPendingDispatchNotifier(func(int) {})
@@ -194,7 +194,7 @@ func TestSubmitTaskReturnsServiceUnavailableWhenExecutorCannotAcceptWork(t *test
 
 func TestDeleteTaskReturnsNoContent(t *testing.T) {
 	// 验证删除任务成功时，服务端会返回 204 无内容。
-	st := store.NewFileStore(t.TempDir() + "/tasks.json")
+	st := store.NewMemoryStore()
 	svc := service.NewTaskService(st, nil)
 	seedServerTasks(t, st, []task.Task{{
 		ID:          1,
@@ -215,7 +215,7 @@ func TestDeleteTaskReturnsNoContent(t *testing.T) {
 }
 
 func TestMetricsEndpointIncludesHTTPSeries(t *testing.T) {
-	st := store.NewFileStore(t.TempDir() + "/tasks.json")
+	st := store.NewMemoryStore()
 	svc := service.NewTaskService(st, nil)
 	handler := New(app.New(svc))
 

@@ -249,9 +249,7 @@ func newAPIClient(cfg Config) *client.Client {
 
 func runtimeConfig(cfg Config) todoruntime.Config {
 	return todoruntime.Config{
-		StoreBackend:                cfg.StoreBackend,
 		ServerAddr:                  cfg.ServerAddr,
-		TasksFilePath:               cfg.TasksFilePath,
 		ServeLockFilePath:           cfg.ServeLockFilePath,
 		MySQLDriver:                 cfg.MySQLDriver,
 		MySQLDSN:                    cfg.MySQLDSN,

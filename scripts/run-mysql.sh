@@ -12,7 +12,6 @@ if [[ -f ".env.mysql.local" ]]; then
   set +a
 fi
 
-export TODO_STORE_BACKEND="${TODO_STORE_BACKEND:-mysql}"
 export TODO_MYSQL_DRIVER="${TODO_MYSQL_DRIVER:-mysql}"
 
 if [[ -z "${TODO_MYSQL_DSN:-}" ]]; then

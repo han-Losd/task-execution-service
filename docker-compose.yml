@@ -8,7 +8,7 @@ services:
       MYSQL_PASSWORD: todo_app_password
       MYSQL_ROOT_PASSWORD: root_password
     ports:
-      - "3306:3306"
+      - "3307:3306"
     volumes:
       - mysql_data:/var/lib/mysql
       - ./migrations:/docker-entrypoint-initdb.d:ro
@@ -22,12 +22,17 @@ services:
   app:
     build:
       context: .
+      network: host
+      args:
+        HTTP_PROXY: ${HTTP_PROXY:-}
+        HTTPS_PROXY: ${HTTPS_PROXY:-}
+        NO_PROXY: ${NO_PROXY:-localhost,127.0.0.1,mysql}
+        GOPROXY: ${GOPROXY:-https://goproxy.cn,direct}
     restart: unless-stopped
     depends_on:
       mysql:
         condition: service_healthy
     environment:
-      TODO_STORE_BACKEND: mysql
       TODO_MYSQL_DRIVER: mysql
       TODO_MYSQL_DSN: todo_app:todo_app_password@tcp(mysql:3306)/todo?parseTime=true
       TODO_SERVER_ADDR: 0.0.0.0:8080
