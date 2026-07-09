@@ -46,21 +46,24 @@ func (s *MySQLStore) Create(newTask task.Task) (task.Task, error) {
 
 	query := fmt.Sprintf(`
 INSERT INTO %s
-	(title, status, command, output, error_msg, attempts, max_attempts, created_at, updated_at)
+	(title, type, status, command, output, error_msg, result_path, attempts, max_attempts, created_at, updated_at, finished_at)
 VALUES
-	(?, ?, ?, ?, ?, ?, ?, ?, ?)`, s.tableName)
+	(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`, s.tableName)
 
 	result, err := s.db.Exec(
 		query,
 		newTask.Title,
+		newTask.Type,
 		newTask.Status,
 		newTask.Command,
 		newTask.Output,
 		newTask.ErrorMsg,
+		newTask.ResultPath,
 		newTask.Attempts,
 		newTask.MaxAttempts,
 		newTask.CreatedAt,
 		newTask.UpdatedAt,
+		newTask.FinishedAt,
 	)
 	if err != nil {
 		return task.Task{}, err
@@ -81,7 +84,7 @@ func (s *MySQLStore) GetByID(id int) (task.Task, error) {
 	}
 
 	query := fmt.Sprintf(`
-SELECT id, title, status, command, output, error_msg, attempts, max_attempts, created_at, updated_at
+SELECT id, title, type, status, command, output, error_msg, result_path, attempts, max_attempts, created_at, updated_at, finished_at
 FROM %s
 WHERE id = ?`, s.tableName)
 
@@ -89,14 +92,17 @@ WHERE id = ?`, s.tableName)
 	err := s.db.QueryRow(query, id).Scan(
 		&current.ID,
 		&current.Title,
+		&current.Type,
 		&current.Status,
 		&current.Command,
 		&current.Output,
 		&current.ErrorMsg,
+		&current.ResultPath,
 		&current.Attempts,
 		&current.MaxAttempts,
 		&current.CreatedAt,
 		&current.UpdatedAt,
+		&current.FinishedAt,
 	)
 	if errors.Is(err, sql.ErrNoRows) {
 		return task.Task{}, ErrTaskNotFound
@@ -129,19 +135,22 @@ func (s *MySQLStore) UpdateTask(updated task.Task) (task.Task, error) {
 
 	query := fmt.Sprintf(`
 UPDATE %s
-SET title = ?, status = ?, command = ?, output = ?, error_msg = ?, attempts = ?, max_attempts = ?, updated_at = ?
+SET title = ?, type = ?, status = ?, command = ?, output = ?, error_msg = ?, result_path = ?, attempts = ?, max_attempts = ?, updated_at = ?, finished_at = ?
 WHERE id = ?`, s.tableName)
 
 	result, err := s.db.Exec(
 		query,
 		updated.Title,
+		updated.Type,
 		updated.Status,
 		updated.Command,
 		updated.Output,
 		updated.ErrorMsg,
+		updated.ResultPath,
 		updated.Attempts,
 		updated.MaxAttempts,
 		updated.UpdatedAt,
+		updated.FinishedAt,
 		updated.ID,
 	)
 	if err != nil {
@@ -324,17 +333,17 @@ WHERE id = ? AND status = ?`, s.tableName)
 	return current, nil
 }
 
-func (s *MySQLStore) CompleteTask(id int, nextStatus, output, errorMsg string) (task.Task, error) {
+func (s *MySQLStore) CompleteTask(id int, nextStatus, output, errorMsg, resultPath string, finishedAt *time.Time) (task.Task, error) {
 	if s.db == nil {
 		return task.Task{}, errors.New("mysql store: nil db")
 	}
 
 	query := fmt.Sprintf(`
 UPDATE %s
-SET status = ?, output = ?, error_msg = ?, updated_at = ?
+SET status = ?, output = ?, error_msg = ?, result_path = ?, updated_at = ?, finished_at = ?
 WHERE id = ? AND status = ?`, s.tableName)
 
-	result, err := s.db.Exec(query, nextStatus, output, errorMsg, time.Now().UTC(), id, task.StatusRunning)
+	result, err := s.db.Exec(query, nextStatus, output, errorMsg, resultPath, time.Now().UTC(), finishedAt, id, task.StatusRunning)
 	if err != nil {
 		return task.Task{}, err
 	}
@@ -351,7 +360,7 @@ func (s *MySQLStore) listByStatus(status string) ([]task.Task, error) {
 	}
 
 	query := fmt.Sprintf(`
-SELECT id, title, status, command, output, error_msg, attempts, max_attempts, created_at, updated_at
+SELECT id, title, type, status, command, output, error_msg, result_path, attempts, max_attempts, created_at, updated_at, finished_at
 FROM %s`, s.tableName)
 	args := []any{}
 	if status != "" {
@@ -372,14 +381,17 @@ FROM %s`, s.tableName)
 		if err := rows.Scan(
 			&current.ID,
 			&current.Title,
+			&current.Type,
 			&current.Status,
 			&current.Command,
 			&current.Output,
 			&current.ErrorMsg,
+			&current.ResultPath,
 			&current.Attempts,
 			&current.MaxAttempts,
 			&current.CreatedAt,
 			&current.UpdatedAt,
+			&current.FinishedAt,
 		); err != nil {
 			return nil, err
 		}

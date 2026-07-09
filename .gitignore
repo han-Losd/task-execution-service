@@ -1,4 +1,5 @@
 data/serve.lock
+data/exports/
 *.out
 *.test
 coverage.out

@@ -23,7 +23,7 @@ type TaskStore interface {
 	MarkQueued(int) (task.Task, error)
 	MarkRunning(int) (task.Task, error)
 	MarkFailed(int, string, string) (task.Task, error)
-	CompleteTask(int, string, string, string) (task.Task, error)
+	CompleteTask(int, string, string, string, string, *time.Time) (task.Task, error)
 }
 
 type Service struct {
@@ -99,6 +99,7 @@ func (s *Service) AddTask(title, command string) (task.Task, error) {
 
 	newTask, err := s.store.Create(task.Task{
 		Title:       title,
+		Type:        task.TaskTypeCommand,
 		Command:     command,
 		Status:      task.StatusReady,
 		MaxAttempts: task.DefaultMaxAttempts,
@@ -111,6 +112,38 @@ func (s *Service) AddTask(title, command string) (task.Task, error) {
 	s.recordTaskOperation("add", "success")
 	s.logTask("task created", newTask, "duration_ms", time.Since(startedAt).Milliseconds())
 	return newTask, nil
+}
+
+func (s *Service) CreateTasksExport(title string, autoSubmit bool) (task.Task, error) {
+	startedAt := time.Now()
+	if title == "" {
+		title = "export task report"
+	}
+
+	newTask, err := s.store.Create(task.Task{
+		Title:       title,
+		Type:        task.TaskTypeExportTasks,
+		Status:      task.StatusReady,
+		MaxAttempts: task.DefaultMaxAttempts,
+	})
+	if err != nil {
+		s.recordTaskOperation("create_export", "error")
+		return task.Task{}, fmt.Errorf("create tasks export: %w", err)
+	}
+
+	s.recordTaskOperation("create_export", "success")
+	s.logTask("tasks export created", newTask, "duration_ms", time.Since(startedAt).Milliseconds())
+	if !autoSubmit {
+		return newTask, nil
+	}
+
+	submittedTask, err := s.SubmitTask(newTask.ID)
+	if err != nil {
+		s.recordTaskOperation("create_export", "error")
+		return task.Task{}, fmt.Errorf("create tasks export: auto submit task %d: %w", newTask.ID, err)
+	}
+
+	return submittedTask, nil
 }
 
 func (s *Service) ListTasks() ([]task.Task, error) {
@@ -246,7 +279,7 @@ func (s *Service) DispatchPendingTask(id int) (task.Task, DispatchResult, error)
 		return task.Task{}, DispatchPending, s.mapStoreLookupError("dispatch", id, err)
 	}
 
-	if current.Command == "" {
+	if task.RequiresCommand(current) && current.Command == "" {
 		s.recordTaskOperation("dispatch_pending", "conflict")
 		return task.Task{}, DispatchPending, errorf(ErrConflict, fmt.Sprintf("dispatch task %d: command is empty", id))
 	}
@@ -300,7 +333,7 @@ func (s *Service) prepareTaskRun(action string, id int, validate func(*task.Task
 		return task.Task{}, s.mapStoreLookupError(action, id, err)
 	}
 
-	if current.Command == "" {
+	if task.RequiresCommand(current) && current.Command == "" {
 		return task.Task{}, errorf(ErrConflict, fmt.Sprintf("%s task %d: command is empty", action, id))
 	}
 
@@ -456,7 +489,8 @@ func (s *Service) HandleResult(event Event) error {
 		}
 	}
 
-	updatedTask, err := s.store.CompleteTask(event.TaskID, nextStatus, event.Output, event.ErrorMsg)
+	finishedAt := time.Now().UTC()
+	updatedTask, err := s.store.CompleteTask(event.TaskID, nextStatus, event.Output, event.ErrorMsg, event.ResultPath, &finishedAt)
 	if err != nil {
 		if errors.Is(err, store.ErrTaskNotFound) {
 			return fmt.Errorf("handle result task %d: not found", event.TaskID)
@@ -518,6 +552,8 @@ func (s *Service) UpdateTask(id int, title, statusText, command string) (task.Ta
 		current.Attempts = 0
 		current.Output = ""
 		current.ErrorMsg = ""
+		current.ResultPath = ""
+		current.FinishedAt = nil
 	}
 
 	if command != "" {
@@ -530,6 +566,8 @@ func (s *Service) UpdateTask(id int, title, statusText, command string) (task.Ta
 			current.Attempts = 0
 			current.Output = ""
 			current.ErrorMsg = ""
+			current.ResultPath = ""
+			current.FinishedAt = nil
 			if task.IsFinishedStatus(current.Status) {
 				current.Status = task.StatusReady
 			}

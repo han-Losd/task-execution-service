@@ -12,7 +12,6 @@ import (
 
 const (
 	defaultServerAddr                  = "127.0.0.1:8080"
-	defaultTasksFilePath               = "data/tasks.json"
 	defaultServeLockFilePath           = "data/serve.lock"
 	defaultWorkerCount                 = 2
 	defaultQueueSize                   = 8
@@ -21,17 +20,16 @@ const (
 	defaultPendingDispatchTimeout      = 6 * time.Second
 	defaultShutdownTimeout             = 5 * time.Second
 	defaultClientTimeout               = 5 * time.Second
-	defaultStoreBackend                = "file"
 	defaultMySQLDriver                 = "mysql"
+	defaultExportsDir                  = "data/exports"
 )
 
 type Config struct {
-	StoreBackend                string
 	ServerAddr                  string
-	TasksFilePath               string
 	ServeLockFilePath           string
 	MySQLDriver                 string
 	MySQLDSN                    string
+	ExportsDir                  string
 	DefaultMaxAttempts          int
 	WorkerCount                 int
 	QueueSize                   int
@@ -44,11 +42,10 @@ type Config struct {
 
 func loadConfig() (Config, error) {
 	cfg := Config{
-		StoreBackend:                defaultStoreBackend,
 		ServerAddr:                  defaultServerAddr,
-		TasksFilePath:               defaultTasksFilePath,
 		ServeLockFilePath:           defaultServeLockFilePath,
 		MySQLDriver:                 defaultMySQLDriver,
+		ExportsDir:                  defaultExportsDir,
 		DefaultMaxAttempts:          task.DefaultMaxAttempts,
 		WorkerCount:                 defaultWorkerCount,
 		QueueSize:                   defaultQueueSize,
@@ -59,12 +56,11 @@ func loadConfig() (Config, error) {
 		ClientTimeout:               defaultClientTimeout,
 	}
 
-	overrideString(&cfg.StoreBackend, "TODO_STORE_BACKEND")
 	overrideString(&cfg.ServerAddr, "TODO_SERVER_ADDR")
-	overrideString(&cfg.TasksFilePath, "TODO_TASKS_FILE")
 	overrideString(&cfg.ServeLockFilePath, "TODO_SERVE_LOCK_FILE")
 	overrideString(&cfg.MySQLDriver, "TODO_MYSQL_DRIVER")
 	overrideString(&cfg.MySQLDSN, "TODO_MYSQL_DSN")
+	overrideString(&cfg.ExportsDir, "TODO_EXPORTS_DIR")
 
 	if err := overrideInt(&cfg.DefaultMaxAttempts, "TODO_DEFAULT_MAX_ATTEMPTS"); err != nil {
 		return Config{}, err
@@ -115,16 +111,14 @@ func loadConfig() (Config, error) {
 	if cfg.ClientTimeout <= 0 {
 		return Config{}, fmt.Errorf("TODO_CLIENT_TIMEOUT must be greater than 0")
 	}
-	if cfg.StoreBackend != "file" && cfg.StoreBackend != "mysql" {
-		return Config{}, fmt.Errorf("TODO_STORE_BACKEND must be one of file or mysql")
+	if cfg.MySQLDriver == "" {
+		return Config{}, fmt.Errorf("TODO_MYSQL_DRIVER is required")
 	}
-	if cfg.StoreBackend == "mysql" {
-		if cfg.MySQLDriver == "" {
-			return Config{}, fmt.Errorf("TODO_MYSQL_DRIVER is required when TODO_STORE_BACKEND=mysql")
-		}
-		if cfg.MySQLDSN == "" {
-			return Config{}, fmt.Errorf("TODO_MYSQL_DSN is required when TODO_STORE_BACKEND=mysql")
-		}
+	if cfg.MySQLDSN == "" {
+		return Config{}, fmt.Errorf("TODO_MYSQL_DSN is required")
+	}
+	if cfg.ExportsDir == "" {
+		return Config{}, fmt.Errorf("TODO_EXPORTS_DIR must not be empty")
 	}
 
 	return cfg, nil

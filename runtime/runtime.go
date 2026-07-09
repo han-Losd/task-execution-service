@@ -20,12 +20,11 @@ import (
 )
 
 type Config struct {
-	StoreBackend                string
 	ServerAddr                  string
-	TasksFilePath               string
 	ServeLockFilePath           string
 	MySQLDriver                 string
 	MySQLDSN                    string
+	ExportsDir                  string
 	WorkerCount                 int
 	QueueSize                   int
 	TaskTimeout                 time.Duration
@@ -63,7 +62,6 @@ func RunServe(parent context.Context, cfg Config) error {
 	logger.Info(
 		"service starting",
 		"server_addr", cfg.ServerAddr,
-		"tasks_file", cfg.TasksFilePath,
 		"worker_count", cfg.WorkerCount,
 		"queue_size", cfg.QueueSize,
 		"task_timeout", cfg.TaskTimeout,
@@ -128,7 +126,7 @@ func newServeRuntime(cfg Config, logger *slog.Logger, metrics *observability.Met
 		return nil, nil, nil, err
 	}
 
-	commandRunner := runner.NewShellRunner()
+	commandRunner := runner.NewTaskRunner(taskStore, cfg.ExportsDir)
 	executor := service.NewExecutor(cfg.WorkerCount, cfg.QueueSize, commandRunner)
 	executor.SetTaskTimeout(cfg.TaskTimeout)
 
@@ -140,15 +138,11 @@ func newServeRuntime(cfg Config, logger *slog.Logger, metrics *observability.Met
 }
 
 func newTaskStore(cfg Config) (service.TaskStore, func(), error) {
-	if cfg.StoreBackend == "mysql" {
-		db, err := openMySQLDB(cfg)
-		if err != nil {
-			return nil, nil, fmt.Errorf("open mysql db: %w", err)
-		}
-		return store.NewMySQLStore(db), func() { _ = db.Close() }, nil
+	db, err := openMySQLDB(cfg)
+	if err != nil {
+		return nil, nil, fmt.Errorf("open mysql db: %w", err)
 	}
-
-	return store.NewFileStore(cfg.TasksFilePath), func() {}, nil
+	return store.NewMySQLStore(db), func() { _ = db.Close() }, nil
 }
 
 func openMySQLDB(cfg Config) (*sql.DB, error) {

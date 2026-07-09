@@ -2,6 +2,11 @@ package runner
 
 import "context"
 
+type Result struct {
+	Output     string
+	ResultPath string
+}
+
 type Runner interface {
-	RunCommand(ctx context.Context, command string) (string, error)
+	RunTask(ctx context.Context, taskID int, taskType, command string) (Result, error)
 }

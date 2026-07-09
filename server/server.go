@@ -30,6 +30,11 @@ type createTaskRequest struct {
 	Command string `json:"command"`
 }
 
+type createTasksExportRequest struct {
+	Title      string `json:"title"`
+	AutoSubmit bool   `json:"auto_submit"`
+}
+
 type updateTaskRequest struct {
 	Title   string `json:"title"`
 	Status  string `json:"status"`
@@ -53,6 +58,7 @@ func NewWithObservability(appLayer *app.App, logger *slog.Logger, metrics *obser
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /metrics", handler.metricsHandler)
 	mux.HandleFunc("GET /healthz", handler.healthz)
+	mux.HandleFunc("POST /exports/tasks", handler.createTasksExport)
 	mux.HandleFunc("GET /tasks", handler.listTasks)
 	mux.HandleFunc("POST /tasks", handler.addTask)
 	mux.HandleFunc("GET /tasks/{id}", handler.getTask)
@@ -88,6 +94,22 @@ func (h *Handler) addTask(w http.ResponseWriter, r *http.Request) {
 	}
 
 	current, err := h.app.AddTask(req.Title, req.Command)
+	if err != nil {
+		writeError(w, statusCodeForError(err), err)
+		return
+	}
+
+	writeJSON(w, http.StatusCreated, current)
+}
+
+func (h *Handler) createTasksExport(w http.ResponseWriter, r *http.Request) {
+	var req createTasksExportRequest
+	if err := decodeJSON(r, &req); err != nil {
+		writeError(w, http.StatusBadRequest, err)
+		return
+	}
+
+	current, err := h.app.CreateTasksExport(req.Title, req.AutoSubmit)
 	if err != nil {
 		writeError(w, statusCodeForError(err), err)
 		return

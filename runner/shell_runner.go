@@ -16,7 +16,16 @@ func NewShellRunner() *ShellRunner {
 	return &ShellRunner{}
 }
 
+func (r *ShellRunner) RunTask(ctx context.Context, taskID int, taskType, command string) (Result, error) {
+	output, err := r.runCommand(ctx, command)
+	return Result{Output: output}, err
+}
+
 func (r *ShellRunner) RunCommand(ctx context.Context, command string) (string, error) {
+	return r.runCommand(ctx, command)
+}
+
+func (r *ShellRunner) runCommand(ctx context.Context, command string) (string, error) {
 	args, err := parseCommand(command)
 	if err != nil {
 		return "", err

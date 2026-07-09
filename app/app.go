@@ -6,6 +6,7 @@ import (
 
 type taskService interface {
 	AddTask(title, command string) (task.Task, error)
+	CreateTasksExport(title string, autoSubmit bool) (task.Task, error)
 	GetTask(id int) (task.Task, error)
 	ListTasks() ([]task.Task, error)
 	UpdateTask(id int, title, status, command string) (task.Task, error)
@@ -27,6 +28,10 @@ func (a *App) ListTasks() ([]task.Task, error) {
 
 func (a *App) AddTask(title, command string) (task.Task, error) {
 	return a.service.AddTask(title, command)
+}
+
+func (a *App) CreateTasksExport(title string, autoSubmit bool) (task.Task, error) {
+	return a.service.CreateTasksExport(title, autoSubmit)
 }
 
 func (a *App) GetTask(id int) (task.Task, error) {

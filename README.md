@@ -1,32 +1,52 @@
 # todo
 
-一个用 Go 写的小型任务执行服务。它从本地 CLI 逐步演进成了一个由 HTTP 控制的长运行时服务。
+一个用 Go 写的后台异步任务服务，面向“耗时操作不适合同步执行”的场景。
 
-这个项目的目标不只是 CRUD，而是把“任务执行”做成一个真正有服务语义的系统：`submit` 请求会先被持久化，再由长运行时统一派发；遇到临时失败可以自动重试；服务中断后也能在重启时恢复。
+当前版本同时保留了两类任务：
 
-当前阶段可以把它理解为：
+- `command`：执行一条给定命令
+- `export_tasks`：异步导出当前任务列表为 CSV
 
-- 一个单机版的任务执行服务原型
-- 一个围绕状态机、重试、恢复、服务边界构建的后端训练项目
-- 后续演进到 MySQL、缓存、消息队列之前的 runtime baseline
+项目重点不是 CRUD，而是把“任务先接受、后执行”的后端语义做完整：任务状态持久化、后台调度、失败重试、服务重启恢复，以及结果查询。
 
 ## 项目定位
 
-- 目标不是做一个简单待办清单，而是练习“任务执行服务”在真实后端语境下的基本能力
-- 当前版本聚焦单机 runtime、生命周期管理、失败重试、中断恢复、HTTP 控制面和可测试性
-- 当前版本有意不引入数据库、缓存、消息队列，避免把多个问题混进同一个 checkpoint
+- 这是一个 HTTP 后台任务服务，不是单纯 CLI 工具
+- 适合承载报表导出、批量处理等耗时操作的异步执行
+- CLI 仍然保留，但主要作为本地调试和演示客户端
 
 ## 当前能力
 
-- 提供长运行的 `serve` 入口，负责 runtime ownership
-- `serve` 之外的 CLI 命令通过 HTTP control plane 与服务交互
-- 用明确的状态机管理任务生命周期
-- 提供可配置的 worker pool，用于并发执行任务
-- 支持按配置上限进行失败重试
-- 服务重启后可以恢复中断任务
-- 提供 runtime 配置、结构化日志，以及 `GET /healthz` 健康检查
-- 提供基础 metrics 暴露与 request/trace id 透传
-- 用 service tests 和 integration tests 验证生命周期行为
+- 提供长运行的 `serve` 入口，统一持有 runtime ownership
+- 通过 HTTP 接收任务请求，并使用 MySQL 持久化任务状态
+- 用显式状态机管理 `ready -> pending -> queued -> running -> succeeded/failed`
+- 支持 worker pool 并发执行
+- 支持失败重试、队列背压和重启恢复
+- 支持异步导出任务，生成 CSV 结果文件
+- 提供 `GET /healthz`、`GET /metrics`、结构化日志和 request/trace id
+
+## 任务类型
+
+### `command`
+
+普通命令任务。系统会在 worker 中执行任务携带的 `command`。
+
+示例：
+
+```bash
+go run . add "demo" "echo hello"
+go run . submit 1
+```
+
+### `export_tasks`
+
+内置导出任务。系统会在后台读取当前任务列表，并生成 CSV 文件到 `data/exports/task-<id>.csv`。
+
+示例：
+
+```bash
+go run . export-tasks "daily export" --submit
+```
 
 ## 核心流程
 
@@ -38,7 +58,7 @@ CLI / HTTP request
   -> store / executor
 ```
 
-`submit` 不等于“立刻开始执行”。它表示“接受一次执行请求并先持久化”。真正的执行派发由长运行的 `serve` runtime 负责。
+`submit` 不等于立刻执行完成。它表示任务请求已经被系统接受并持久化，后续由长运行的 runtime 异步调度。
 
 ## 项目结构
 
@@ -46,14 +66,15 @@ CLI / HTTP request
 .
 ├── app/             # 应用层，收敛 service 接口
 ├── client/          # CLI 侧 HTTP client
-├── data/            # 本地持久化数据与 runtime lock
-├── runner/          # 命令执行抽象与 shell runner
+├── data/            # 导出结果与 runtime lock
+├── migrations/      # MySQL schema
+├── runner/          # 任务执行抽象，含 command / export 分流
+├── runtime/         # serve runtime、恢复与调度
 ├── server/          # HTTP handler 与协议层
 ├── service/         # 生命周期、重试、恢复、派发语义
-├── store/           # file-backed store
+├── store/           # MySQL store + 内存测试 store
 ├── task/            # 任务模型与状态定义
-├── main.go          # CLI 入口
-└── runtime/         # serve runtime、事件循环、恢复与调度
+└── main.go          # CLI 入口
 ```
 
 ## 任务生命周期
@@ -62,37 +83,19 @@ CLI / HTTP request
 ready -> pending -> queued -> running -> succeeded/failed
 ```
 
-- `ready`：任务可以被编辑，也可以发起 `submit`
-- `pending`：执行请求已经被接受并持久化，但还没有进入 executor
-- `queued`：任务已经进入 executor queue
-- `running`：executor 已经开始执行
-- `succeeded`：命令执行成功
-- `failed`：任务已耗尽重试次数，或无法恢复到可执行状态
-
-当前版本的生命周期语义：
-
-- `submit` 只接受 `ready` 状态的任务
-- 失败但未达到重试上限的任务会自动重新入队
-- 重启时会把中断遗留的 `queued` 和 `running` 任务恢复成 `pending`
-- 启动恢复和 pending dispatch loop 会继续尝试派发已接受的 `pending` 任务
-- 队列背压可能让任务暂时停留在 `pending`，直到成功派发或超时失败
-
-## Runtime 特性
-
-- 通过 `data/serve.lock` 保证单实例本地 runtime lock
-- 对 `data/tasks.json` 采用原子文件写入
-- 内置 worker pool，支持多个 worker 并发消费 executor queue
-- 支持配置 worker 数量、queue 大小、task timeout、retry limit、pending dispatch 时序
-- 通过 `slog` 输出结构化 runtime 日志
-- 提供 `GET /healthz` 健康检查接口
-- 提供 `GET /metrics` Prometheus 文本格式指标
-- 每个 HTTP 请求都会返回 `X-Request-Id` / `X-Trace-Id`
+- `ready`：任务已创建，可编辑，也可发起 `submit`
+- `pending`：执行请求已被接受并持久化，但还没稳定进入 executor
+- `queued`：任务已进入 executor queue
+- `running`：worker 已真正开始执行
+- `succeeded`：任务执行成功
+- `failed`：任务耗尽重试次数，或无法恢复为可执行状态
 
 ## 命令
 
 ```text
 go run . serve
 go run . add "write readme" "echo hello"
+go run . export-tasks [title] [--submit]
 go run . list
 go run . get <task-id>
 go run . update <task-id> "new title" [ready] [command]
@@ -101,66 +104,135 @@ go run . delete <task-id>
 go run . submit <task-id>
 ```
 
-行为说明：
+说明：
 
 - `serve` 之外的 CLI 命令都会走 HTTP control plane
-- 处于 `pending`、`queued`、`running` 的活跃任务不能被删除或修改
-- `failed` 是终态；如需再次提交，必须先把任务重置回 `ready`
+- `export-tasks` 不带 `--submit` 时只创建导出任务
+- `export-tasks ... --submit` 会创建后立即自动提交
+- 处于 `pending`、`queued`、`running` 的活跃任务不能删除或修改
 
 ## 快速开始
 
 环境要求：
 
-- Go `1.22`
+- Go `1.22+`
+- 本机或容器化 MySQL
 
-启动 runtime：
+### 1. 准备 MySQL
+
+初始化 `tasks` 表：
 
 ```bash
-go run . serve
+mysql -u <user> -p <database> < migrations/001_create_tasks_table.sql
 ```
 
-在另一个终端创建并提交任务：
+复制本地环境文件：
 
 ```bash
+cp .env.mysql.local.example .env.mysql.local
+```
+
+在 `.env.mysql.local` 中填写真实 DSN，例如：
+
+```bash
+TODO_MYSQL_DRIVER=mysql
+TODO_MYSQL_DSN='todo_app:your-password@tcp(127.0.0.1:3306)/todo?parseTime=true'
+```
+
+### 2. 启动服务
+
+推荐直接用脚本启动，它会自动加载 `.env.mysql.local`：
+
+```bash
+./scripts/run-mysql.sh
+```
+
+### 3. 创建并执行普通任务
+
+另开一个终端：
+
+```bash
+set -a
+source .env.mysql.local
+set +a
+
 go run . add "demo" "echo hello"
-go run . list
 go run . submit 1
 go run . get 1
 ```
 
-检查服务健康状态：
+### 4. 创建并执行导出任务
 
 ```bash
+set -a
+source .env.mysql.local
+set +a
+
+go run . add "demo1" "echo hello"
+go run . add "demo2" "echo world"
+go run . export-tasks "daily export" --submit
+go run . list
+go run . get 3
+ls data/exports
+cat data/exports/task-3.csv
+```
+
+实际导出任务 ID 以你的本地结果为准。
+
+## HTTP API
+
+### 创建普通任务
+
+```bash
+curl -X POST http://127.0.0.1:8080/tasks \
+  -H 'Content-Type: application/json' \
+  -d '{"title":"demo","command":"echo hello"}'
+```
+
+### 创建导出任务
+
+手动模式：
+
+```bash
+curl -X POST http://127.0.0.1:8080/exports/tasks \
+  -H 'Content-Type: application/json' \
+  -d '{"title":"daily export","auto_submit":false}'
+```
+
+自动模式：
+
+```bash
+curl -X POST http://127.0.0.1:8080/exports/tasks \
+  -H 'Content-Type: application/json' \
+  -d '{"title":"daily export","auto_submit":true}'
+```
+
+### 查询任务
+
+```bash
+curl http://127.0.0.1:8080/tasks
+curl http://127.0.0.1:8080/tasks/1
 curl http://127.0.0.1:8080/healthz
 curl http://127.0.0.1:8080/metrics
 ```
 
 ## 配置
 
-服务内置了一组默认配置，也可以通过环境变量覆盖。
-
 | 变量 | 作用 | 默认值 |
 | --- | --- | --- |
 | `TODO_SERVER_ADDR` | HTTP 监听地址，同时也是 CLI 默认请求地址 | `127.0.0.1:8080` |
-| `TODO_TASKS_FILE` | 任务持久化文件路径 | `data/tasks.json` |
 | `TODO_SERVE_LOCK_FILE` | 单实例运行锁文件路径 | `data/serve.lock` |
+| `TODO_MYSQL_DRIVER` | MySQL driver 名称 | `mysql` |
+| `TODO_MYSQL_DSN` | MySQL DSN | 无，必填 |
+| `TODO_EXPORTS_DIR` | 导出结果目录 | `data/exports` |
 | `TODO_DEFAULT_MAX_ATTEMPTS` | 新任务默认重试上限 | `3` |
 | `TODO_WORKER_COUNT` | executor worker 数量 | `2` |
 | `TODO_QUEUE_SIZE` | executor queue 大小 | `8` |
-| `TODO_TASK_TIMEOUT` | 单个任务的执行超时 | `30s` |
-| `TODO_PENDING_DISPATCH_POLL_INTERVAL` | pending 派发重试轮询间隔 | `300ms` |
-| `TODO_PENDING_DISPATCH_TIMEOUT` | 任务在 pending 状态等待派发的最大时长 | `6s` |
-| `TODO_SHUTDOWN_TIMEOUT` | HTTP 服务优雅关闭超时 | `5s` |
+| `TODO_TASK_TIMEOUT` | 单个任务执行超时 | `30s` |
+| `TODO_PENDING_DISPATCH_POLL_INTERVAL` | pending 重试轮询间隔 | `300ms` |
+| `TODO_PENDING_DISPATCH_TIMEOUT` | pending 最大等待时长 | `6s` |
+| `TODO_SHUTDOWN_TIMEOUT` | HTTP 优雅关闭超时 | `5s` |
 | `TODO_CLIENT_TIMEOUT` | CLI HTTP client 超时 | `5s` |
-
-示例：
-
-```bash
-TODO_SERVER_ADDR=127.0.0.1:9090 \
-TODO_WORKER_COUNT=2 \
-TODO_TASK_TIMEOUT=45s \
-go run . serve
-```
 
 ## 测试
 
@@ -175,38 +247,10 @@ go test ./...
 - service 层生命周期流转
 - retry 和 queue backpressure 行为
 - 中断恢复与 pending resume
-- 配置加载与校验
-- health endpoint 行为
+- 导出任务创建与自动提交语义
 - client -> server -> app -> service -> executor 的完整 integration flow
 
-## 文档
-
-- [项目历史记录](./docs/history.md)
-- [MySQL store 草案](./docs/mysql.md)
-- `docs/reference/`：保留的早期参考笔记，不作为当前版本的权威说明
-
-## Migration
-
-当前仓库先使用朴素的 SQL migration 文件记录 schema。
-
-初始化 MySQL `tasks` 表：
-
-```bash
-mysql -u <user> -p <database> < migrations/001_create_tasks_table.sql
-```
-
-## MySQL Runbook
-
-本地走 MySQL backend 的最小步骤：
-
-1. 启动本机 MySQL 服务
-2. 创建数据库与应用用户
-3. 执行 `migrations/001_create_tasks_table.sql`
-4. 从 `.env.mysql.local.example` 复制出 `.env.mysql.local`
-5. 在 `.env.mysql.local` 里填写真实 `TODO_MYSQL_DSN`
-6. 执行 `./scripts/run-mysql.sh`
-
-如果要跑 `MySQLStore` 测试，可以设置：
+如果要单独跑 MySQL store 测试：
 
 ```bash
 export TODO_MYSQL_TEST_DSN='todo_app:your-password@tcp(127.0.0.1:3306)/todo?parseTime=true'
@@ -215,31 +259,18 @@ go test ./store
 
 ## Docker
 
-如果你想把本地 MySQL 和服务一起拉起来，最简单的方式是：
+如果你想把本地 MySQL 和服务一起拉起来：
 
 ```bash
 docker compose up --build
 ```
-
-默认行为：
-
-- `mysql` 服务会自动创建 `todo` 数据库
-- 会创建应用用户 `todo_app`
-- `migrations/001_create_tasks_table.sql` 会在 MySQL 首次初始化时自动执行
-- `app` 服务会自动使用 MySQL backend 启动
 
 默认访问地址：
 
 - API: `http://127.0.0.1:8080`
 - healthz: `http://127.0.0.1:8080/healthz`
 - metrics: `http://127.0.0.1:8080/metrics`
-- MySQL: `127.0.0.1:3306`
-
-默认 compose 凭据：
-
-- database: `todo`
-- user: `todo_app`
-- password: `todo_app_password`
+- MySQL: `127.0.0.1:3307`
 
 常用命令：
 
@@ -249,24 +280,20 @@ docker compose down
 docker compose down -v
 ```
 
-说明：
-
-- `docker compose down -v` 会连同 MySQL 数据卷一起删除，适合重置本地环境
-- `migrations/` 挂载到了 MySQL 的 `/docker-entrypoint-initdb.d`，只会在新数据卷首次初始化时执行
-
 ## 当前范围
 
-这个版本有意保持为单机、file-backed 的服务实现，重点放在 service boundary、生命周期管理、中断恢复，以及可测试的 runtime 语义，而不是分布式基础设施。
+当前版本聚焦：
 
-当前版本边界：
+- 单机长运行 runtime
+- MySQL 任务持久化
+- 任务状态机
+- 后台异步执行
+- 失败重试与中断恢复
+- 基于 CSV 的导出任务闭环
 
-- 已包含：单机 `serve` runtime、HTTP control plane、可靠的 `pending -> queued -> running` 生命周期、retry/recovery 机制、原子文件持久化，以及 integration coverage
-- 暂未包含：数据库持久化、分布式 worker 协调、缓存 / message queue 集成，以及高并发压测优化
-- runtime 运行过程中产生的数据不视为源码资产；当前提交的 `data/tasks.json` 保持为空
+暂未包含：
 
-下一步比较自然的升级方向：
-
-- 容器化运行时打包
-- 数据库持久化
-- 更明确的 metrics / tracing 暴露
-- 更深入的稳定性和负载验证
+- 分布式 worker 协调
+- 缓存 / message queue 集成
+- 用户身份与权限控制
+- 复杂业务实体导出

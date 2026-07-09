@@ -15,6 +15,8 @@ func TestLoadConfigUsesDefaults(t *testing.T) {
 		task.DefaultMaxAttempts = restoreDefaultMaxAttempts
 	})
 
+	t.Setenv("TODO_MYSQL_DSN", "user:pass@tcp(localhost:3306)/todo")
+
 	cfg, err := loadConfig()
 	if err != nil {
 		t.Fatalf("loadConfig() error = %v", err)
@@ -22,9 +24,6 @@ func TestLoadConfigUsesDefaults(t *testing.T) {
 
 	if cfg.ServerAddr != defaultServerAddr {
 		t.Fatalf("ServerAddr = %q, want %q", cfg.ServerAddr, defaultServerAddr)
-	}
-	if cfg.StoreBackend != defaultStoreBackend {
-		t.Fatalf("StoreBackend = %q, want %q", cfg.StoreBackend, defaultStoreBackend)
 	}
 	if cfg.DefaultMaxAttempts != restoreDefaultMaxAttempts {
 		t.Fatalf("DefaultMaxAttempts = %d, want %d", cfg.DefaultMaxAttempts, restoreDefaultMaxAttempts)
@@ -45,8 +44,6 @@ func TestLoadConfigOverridesEnvironment(t *testing.T) {
 	})
 
 	t.Setenv("TODO_SERVER_ADDR", "127.0.0.1:9090")
-	t.Setenv("TODO_STORE_BACKEND", "mysql")
-	t.Setenv("TODO_TASKS_FILE", "tmp/tasks.json")
 	t.Setenv("TODO_SERVE_LOCK_FILE", "tmp/serve.lock")
 	t.Setenv("TODO_MYSQL_DRIVER", "mysql")
 	t.Setenv("TODO_MYSQL_DSN", "user:pass@tcp(localhost:3306)/todo")
@@ -66,12 +63,6 @@ func TestLoadConfigOverridesEnvironment(t *testing.T) {
 
 	if cfg.ServerAddr != "127.0.0.1:9090" {
 		t.Fatalf("ServerAddr = %q, want override", cfg.ServerAddr)
-	}
-	if cfg.StoreBackend != "mysql" {
-		t.Fatalf("StoreBackend = %q, want mysql", cfg.StoreBackend)
-	}
-	if cfg.TasksFilePath != "tmp/tasks.json" {
-		t.Fatalf("TasksFilePath = %q, want override", cfg.TasksFilePath)
 	}
 	if cfg.MySQLDriver != "mysql" {
 		t.Fatalf("MySQLDriver = %q, want mysql", cfg.MySQLDriver)
@@ -111,6 +102,13 @@ func TestLoadConfigOverridesEnvironment(t *testing.T) {
 	}
 }
 
+func TestLoadConfigRequiresMySQLDSN(t *testing.T) {
+	_, err := loadConfig()
+	if err == nil {
+		t.Fatal("loadConfig() succeeded without TODO_MYSQL_DSN, want error")
+	}
+}
+
 func TestApplyConfigSetsTaskDefaults(t *testing.T) {
 	// 验证 applyConfig 会把配置中的默认重试次数写回任务全局默认值。
 	restoreDefaultMaxAttempts := task.DefaultMaxAttempts
@@ -139,8 +137,6 @@ func TestMain(m *testing.M) {
 	// 在整个测试包启动前清空相关环境变量，避免本机环境污染配置测试。
 	for _, envKey := range []string{
 		"TODO_SERVER_ADDR",
-		"TODO_STORE_BACKEND",
-		"TODO_TASKS_FILE",
 		"TODO_SERVE_LOCK_FILE",
 		"TODO_MYSQL_DRIVER",
 		"TODO_MYSQL_DSN",

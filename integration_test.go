@@ -38,8 +38,7 @@ type testRuntime struct {
 func newTestRuntime(t *testing.T) *testRuntime {
 	t.Helper()
 
-	storePath := filepath.Join(t.TempDir(), "tasks.json")
-	st := store.NewFileStore(storePath)
+	st := store.NewMemoryStore()
 	exec := service.NewExecutor(1, 10, runner.NewShellRunner())
 	exec.SetTaskTimeout(2 * time.Second)
 	svc := service.NewTaskService(st, exec)

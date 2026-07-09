@@ -36,6 +36,8 @@ func main() {
 		err = todoruntime.RunServe(context.Background(), runtimeConfig(cfg))
 	case "add":
 		err = addTask(apiClient, args)
+	case "export-tasks":
+		err = exportTasks(apiClient, args)
 	case "list":
 		err = listTasks(apiClient)
 	case "get":
@@ -96,6 +98,32 @@ func listTasks(apiClient *client.Client) error {
 		printTask(t)
 	}
 
+	return nil
+}
+
+func exportTasks(apiClient *client.Client, args []string) error {
+	autoSubmit := false
+	filtered := make([]string, 0, len(args))
+	for _, arg := range args {
+		if arg == "--submit" || arg == "--auto-submit" {
+			autoSubmit = true
+			continue
+		}
+		filtered = append(filtered, arg)
+	}
+
+	title := "export task report"
+	if len(filtered) > 0 {
+		title = strings.TrimSpace(strings.Join(filtered, " "))
+	}
+
+	t, err := apiClient.CreateTasksExport(title, autoSubmit)
+	if err != nil {
+		return err
+	}
+
+	fmt.Printf("created export task %d\n", t.ID)
+	printTask(t)
 	return nil
 }
 
@@ -207,6 +235,7 @@ func usage() {
 	fmt.Println("  go run . serve")
 	fmt.Println("  go run . list")
 	fmt.Println("  go run . add <title> <command>")
+	fmt.Println("  go run . export-tasks [title] [--submit]")
 	fmt.Println("  go run . get <task id>")
 	fmt.Println("  go run . update <task id> <title> [ready] [command]")
 	fmt.Println("  go run . update <task id> ready [command]")
@@ -220,12 +249,11 @@ func newAPIClient(cfg Config) *client.Client {
 
 func runtimeConfig(cfg Config) todoruntime.Config {
 	return todoruntime.Config{
-		StoreBackend:                cfg.StoreBackend,
 		ServerAddr:                  cfg.ServerAddr,
-		TasksFilePath:               cfg.TasksFilePath,
 		ServeLockFilePath:           cfg.ServeLockFilePath,
 		MySQLDriver:                 cfg.MySQLDriver,
 		MySQLDSN:                    cfg.MySQLDSN,
+		ExportsDir:                  cfg.ExportsDir,
 		WorkerCount:                 cfg.WorkerCount,
 		QueueSize:                   cfg.QueueSize,
 		TaskTimeout:                 cfg.TaskTimeout,
@@ -239,6 +267,7 @@ func printTask(current task.Task) {
 	task.ApplyRetryDefaults(&current)
 
 	fmt.Printf("%d. [%s] %s\n", current.ID, current.Status, current.Title)
+	fmt.Printf("type=%s\n", current.Type)
 	fmt.Printf("command=%s\n", current.Command)
 
 	if current.Attempts > 0 || current.Status == task.StatusFailed {
@@ -251,6 +280,10 @@ func printTask(current task.Task) {
 
 	if current.ErrorMsg != "" {
 		fmt.Printf("error=%s\n", current.ErrorMsg)
+	}
+
+	if current.ResultPath != "" {
+		fmt.Printf("result_path=%s\n", current.ResultPath)
 	}
 
 	fmt.Println()

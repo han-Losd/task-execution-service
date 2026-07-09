@@ -13,19 +13,27 @@ const (
 	StatusFailed    = "failed"
 )
 
+const (
+	TaskTypeCommand     = "command"
+	TaskTypeExportTasks = "export_tasks"
+)
+
 var DefaultMaxAttempts = 3
 
 type Task struct {
-	ID          int       `json:"id"`
-	Title       string    `json:"title"`
-	Status      string    `json:"status"`
-	Command     string    `json:"command"`
-	Output      string    `json:"output"`
-	ErrorMsg    string    `json:"error_msg"`
-	Attempts    int       `json:"attempts"`
-	MaxAttempts int       `json:"max_attempts"`
-	CreatedAt   time.Time `json:"created_at"`
-	UpdatedAt   time.Time `json:"updated_at"`
+	ID          int        `json:"id"`
+	Title       string     `json:"title"`
+	Type        string     `json:"type"`
+	Status      string     `json:"status"`
+	Command     string     `json:"command"`
+	Output      string     `json:"output"`
+	ErrorMsg    string     `json:"error_msg"`
+	ResultPath  string     `json:"result_path"`
+	Attempts    int        `json:"attempts"`
+	MaxAttempts int        `json:"max_attempts"`
+	CreatedAt   time.Time  `json:"created_at"`
+	UpdatedAt   time.Time  `json:"updated_at"`
+	FinishedAt  *time.Time `json:"finished_at,omitempty"`
 }
 
 func IsValidStatus(status string) bool {
@@ -46,6 +54,10 @@ func IsFinishedStatus(status string) bool {
 }
 
 func ApplyRetryDefaults(t *Task) {
+	if t.Type == "" {
+		t.Type = TaskTypeCommand
+	}
+
 	if t.Attempts < 0 {
 		t.Attempts = 0
 	}
@@ -53,4 +65,17 @@ func ApplyRetryDefaults(t *Task) {
 	if t.MaxAttempts <= 0 {
 		t.MaxAttempts = DefaultMaxAttempts
 	}
+}
+
+func IsValidType(taskType string) bool {
+	switch taskType {
+	case TaskTypeCommand, TaskTypeExportTasks:
+		return true
+	default:
+		return false
+	}
+}
+
+func RequiresCommand(t Task) bool {
+	return t.Type == "" || t.Type == TaskTypeCommand
 }
